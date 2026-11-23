@@ -119,6 +119,7 @@ typedef struct {
     const uint8_t *water_tex[64];       /* ... the textures that are water, their states, */
     uint8_t water_state[64];
     int nwater;
+    uint32_t water_hist[256];           /* ... how many texels of each colour the all-water textures have */
     float water_x, water_y, water_t;    /* ... the viewer, the time */
     float fog_start, fog_end, m[9], mz[3];
     FxSprite fx[FXS_MAX];               /* the effects, in the order drawn */
@@ -294,6 +295,23 @@ void port_gl_water(const uint32_t bits[8], const uint8_t *const *tex, const uint
     c->nwater = n < 64 ? n : 64;
     memcpy(c->water_tex, tex, c->nwater * sizeof *tex);
     memcpy(c->water_state, state, c->nwater);
+    {                                   /* the lake's colours: the all-water textures' texels (kept while
+                                         * the textures are the same) */
+        static const uint8_t *was[64];
+        static int nwas = -1;
+        static uint32_t hist[256];
+        if (nwas != c->nwater || memcmp(was, tex, c->nwater * sizeof *tex)) {
+            int i, k;
+            memset(hist, 0, sizeof hist);
+            for (k = 0; k < c->nwater; k++)
+                if (state[k] == 1 && tex[k])
+                    for (i = 0; i < 64 * 64; i++)
+                        hist[tex[k][i]]++;
+            memcpy(was, tex, c->nwater * sizeof *tex);
+            nwas = c->nwater;
+        }
+        memcpy(c->water_hist, hist, sizeof hist);
+    }
     c->sky = *sky;
     c->water_x = cam_x;
     c->water_y = cam_y;
@@ -1805,7 +1823,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     SDL_GPUDepthStencilTargetInfo dti;
     SDL_GPUTextureSamplerBinding sb[7];
     SDL_GPUBufferBinding bb;
-    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 48];
+    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56];
     static uint8_t hd_up[HD_UP][PORT_HD_BYTES];     /* "Ground pack": the textures loaded for this picture */
     int hd[TEX_MAX], hd_layer[HD_UP], nup = 0;
     int i;
@@ -2387,6 +2405,38 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
                     ;
                 if (k < c->nwater)
                     ((uint32_t *)(w + 32))[i >> 4] |= (uint32_t)c->water_state[k] << ((i & 15) * 2);
+            }
+            {                           /* the lake's one colour: its texels' mean in this palette */
+                double s[3] = { 0, 0, 0 }, n = 0;
+                for (i = 0; i < 256; i++)
+                    if (c->water_hist[i]) {
+                        uint32_t p = pal[i];
+                        s[0] += c->water_hist[i] * (double)((p >> 16) & 255);
+                        s[1] += c->water_hist[i] * (double)((p >> 8) & 255);
+                        s[2] += c->water_hist[i] * (double)(p & 255);
+                        n += c->water_hist[i];
+                    }
+                if (n > 0) {
+                    w[48] = (float)(s[0] / n / 255.0);
+                    w[49] = (float)(s[1] / n / 255.0);
+                    w[50] = (float)(s[2] / n / 255.0);
+                    w[51] = 1;
+                }
+            }
+            {                           /* ... and its one light: the mean of its points' (it is flat; the
+                                         * game's light differs a little point to point: stripes) */
+                const uint32_t *ws = (const uint32_t *)(w + 32);
+                double sum = 0;
+                size_t k, n = 0;
+                for (k = 0; k < c->nv; k++) {
+                    int l = (int)c->v[k].b[2];
+                    if (l >= 0 && l < c->ntex && ((ws[l >> 4] >> ((l & 15) * 2)) & 3) == 1)
+                        sum += c->v[k].a[3], n++;
+                }
+                if (n) {
+                    w[52] = (float)(sum / n);
+                    w[53] = 1;
+                }
             }
         }
         SDL_BindGPUGraphicsPipeline(rp, pipe);

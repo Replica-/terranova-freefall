@@ -63,6 +63,8 @@ cbuffer Look : register(b0, space3) {
     float4 water_dist[3];   /* ... the clouds' distance steps (squares, 11) */
     uint4 wbits[2];     /* ... the shores' colour numbers that are water (bit c) */
     uint4 wlay[4];      /* ... each layer's water, 2 bits: 0 none, 1 all over, 2 a shore */
+    float4 water_tint;  /* ... the lake's one colour (its all-water textures' mean; w: known) */
+    float4 water_light; /* ... its one light (its points' mean), known */
 };
 
 float hash2(int2 i)
@@ -199,19 +201,38 @@ float water_share(float2 uv, int layer)
     return lerp(lerp(w00, w10, f.x), lerp(w01, w11, f.x), f.y);
 }
 
-/* the waves' slope (south, east) at map point a (squares), pixels of px squares */
+/* smooth noise's slope at p (cells), its cells' values repeating every n cells (n whole) */
+float2 noise_slope(float2 p, int n)
+{
+    float2 i = floor(p), f = p - i;
+    float2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    int2 c = int2(i) % n;
+    c += select(c < 0, n, 0);
+    int2 c1 = (c + 1) % n;
+    float a = hash2(c), b = hash2(int2(c1.x, c.y)), e = hash2(int2(c.x, c1.y)), d = hash2(c1);
+    return du * (float2(b - a, e - a) + (a - b - e + d) * u.yx);
+}
+
+/* the waves' slope (south, east) at map point a (squares, the map's repeating every 256), pixels
+ * of px squares: smooth noise of cells a square down to a sixteenth, each twice over drifting
+ * two ways (so the surface changes, not only slides), the ones finer than a few pixels left out
+ * so the far water stays still.  (Not a few sines: those lined up into stripes across the lake) */
 float2 water_slope(float2 a, float t, float px)
 {
-    static const float3 W[6] = {        /* waves: cycles per 256 squares (south, east), steepness */
-        float3(180, 70, 0.05), float3(-95, 160, 0.05), float3(230, -130, 0.04),
-        float3(40, -300, 0.035), float3(-350, -90, 0.03), float3(500, 260, 0.025) };
+    static const float3 O[5] = {        /* cells a square, steepness, drift (squares a second) */
+        float3(1, 0.060, 0.40), float3(2, 0.080, 0.30), float3(4, 0.065, 0.22), float3(8, 0.050, 0.15),
+        float3(16, 0.035, 0.10) };
     float2 s = 0;
-    for (int k = 0; k < 6; k++) {
-        float2 K = W[k].xy * (6.2831853 / 256.0);
-        float kl = length(K);
-        float fade = saturate(6.2831853 / kl / (px * 6.0) - 1.0);     /* its length against the pixel's */
-        float ph = dot(K, a) - sqrt(9.8 * kl) * 0.35 * t;
-        s += K / kl * (W[k].z * cos(ph) * fade);
+    for (int k = 0; k < 5; k++) {
+        float f = O[k].x;
+        float fade = saturate(1.0 / f / (px * 3.0) - 1.0);     /* its cell against the pixel */
+        if (fade <= 0.0)
+            break;
+        int n = (int)(256.0 * f);
+        float2 d0 = float2(0.8, 0.6) * (O[k].z * t), d1 = float2(-0.5, 0.87) * (O[k].z * t);
+        float2 g = noise_slope((a + d0) * f, n) + noise_slope((a + d1) * f + 17.0, n);
+        s += g * (0.5 * O[k].y * fade);
     }
     return s;
 }
@@ -270,7 +291,10 @@ float3 watered(float3 ground, float2 uv, int layer, float L, int lt, float tpp, 
     float2 sl = water_slope(w.xz + water.yz, water.w, max(tpp, 1e-4) / 64.0);
     float3 n = normalize(float3(-sl.x, 1.0, -sl.y));
     float3 refl = sky_in(reflect(d, n));
-    float3 tint = lit_fit(colours.SampleLevel(trilinear, float3(uv / 64.0, layer), 6.0).rgb, L, lt);   /* (its average: the lake has large flecks) */
+    /* its colour: the lake's one (the squares' own textures' averages differ: blocks), else its
+     * texture's average (the lake has large flecks) */
+    float WL = water_light.y > 0.5 ? water_light.x - 0.5 : L;  /* (one light: L is half a row down, main) */
+    float3 tint = lit_fit(water_tint.w > 0.5 ? water_tint.rgb : colours.SampleLevel(trilinear, float3(uv / 64.0, layer), 6.0).rgb, WL, lt);
     float k = min(16.0 * asin(saturate(-dot(d, n))) / max(water_sky.w, 0.1), 11.0);
     float op = 0.25 + k * (3.0 / 64.0), filt = (1.0 - op) / 3.0;
     float3 c = refl * (1.0 - op - filt + tint * filt) + tint * op;
