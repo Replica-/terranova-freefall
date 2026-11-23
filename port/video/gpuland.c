@@ -252,6 +252,7 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     c->ws_on = 0;
     c->nrings = 0;
     c->grid_nx = 0;
+    c->sky_h = 0;                       /* (no clouds' rows nor glow of a picture before) */
     c->nshim = 0;
     c->wx_kind = -1;
     c->dropped = 0;
@@ -1852,7 +1853,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     SDL_GPUDepthStencilTargetInfo dti;
     SDL_GPUTextureSamplerBinding sb[7];
     SDL_GPUBufferBinding bb;
-    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56];
+    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4];
     static uint8_t hd_up[HD_UP][PORT_HD_BYTES];     /* "Ground pack": the textures loaded for this picture */
     int hd[TEX_MAX], hd_layer[HD_UP], nup = 0;
     int i;
@@ -2423,6 +2424,12 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         }
         for (i = 0; i < c->ntex; i++)   /* each texture's ground pack layer + 1 (0: none) */
             look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + i] = (float)(hd[i] + 1);
+        if (c->sky_h > 0 && c->glow[0] > 0.5f) {    /* "True colour"'s sun glow, on the fog */
+            float *g = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56;
+            memcpy(g, c->glow, sizeof c->glow);
+            g[PORT_GL_GLOW] = c->GW > 0 ? (float)c->W / c->GW : 1.0f;
+            g[PORT_GL_GLOW + 1] = c->GH > 0 ? (float)c->H / c->GH : 1.0f;
+        }
         if (c->water) {                 /* the card's water: on, the viewer (south, east), the time; the sky; the water
                                          * colours; the layers' states */
             float *w = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX;

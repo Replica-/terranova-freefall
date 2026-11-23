@@ -2,6 +2,7 @@
 
 ## 1.0.0
 
+- **GPU rendering** with **True colour: glow**: the land the graphics card draws takes the sun's glow in its fog, as the game's fogged land does (the fog's colour lit by the sun there, then mixed in by the distance); it had none. And a picture no longer takes the clouds' rows or the glow of a picture made before it when it has none of its own.
 - **GPU rendering**: the **water's waves** are smooth noise drifting two ways, on every lake (the reflecting water too, not only the planets whose water the game draws as land): the few sine waves before lined up into rings and stripes across the water.
 - **GPU rendering**: the **heat shimmer** (the air bent over hot places) is made by the graphics card, on the whole picture: the game moved its own pixels there, which with the card's ground were only plain marks, so it showed as flat patches.
 - **Special FX** makes every effect animation the game plays on the graphics card now: besides the explosions and hits, the small red sprays, the rock blast, the fireball with sparks, the red ring and the glowing bloom, the dust burst, the white sparks, the smoke puffs and columns (grey and see-through) and the glow. `tnfree.log` names any effect it still leaves to the game.

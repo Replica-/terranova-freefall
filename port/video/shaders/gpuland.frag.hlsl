@@ -65,7 +65,13 @@ cbuffer Look : register(b0, space3) {
     uint4 wlay[4];      /* ... each layer's water, 2 bits: 0 none, 1 all over, 2 a shore */
     float4 water_tint;  /* ... the lake's one colour (its all-water textures' mean; w: known) */
     float4 water_light; /* ... its one light (its points' mean), known */
+    float4 sglow[4];    /* "True colour"'s sun glow (truecol.c, as gpuland_mix's glow): on, the camera's
+                         * half_w, half_h, zx; zy, the sun's angles a, b, the horizon's; how low the sun
+                         * is, the light's r, g, b; its strength, the fog on */
+    float4 sglow_px;    /* ... the canvas's pixels a pixel here (x, y) */
 };
+
+static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
 
 float hash2(int2 i)
 {
@@ -133,6 +139,28 @@ struct PSInput {
     VK(location(3)) float3 view : TEXCOORD3;
 };
 
+/* the sun's glow on the fog at canvas pixel q (truecol.c glow_at, the fog on): 0..0.85 */
+float fog_glow(float2 q)
+{
+    float ax = atan((q.x + 0.5 - sglow[0].y) * 65536.0 / sglow[0].w);
+    float ay = atan((q.y + 0.5 - sglow[0].z) * 65536.0 / sglow[1].x);
+    float dx = ax - sglow[1].y, dy = ay - sglow[1].z, low = sglow[2].x * sglow[2].x, d2, s1, s2, el, g = 0;
+    if (dx > 3.14159265)
+        dx -= 6.2831853;
+    if (dx < -3.14159265)
+        dx += 6.2831853;
+    d2 = dx * dx + dy * dy;
+    s1 = 0.045 + 0.03 * low;
+    s2 = 0.20 + 0.15 * low;
+    if (d2 < 0.64)
+        g = 0.45 * exp(-d2 / (2 * s1 * s1)) + (0.22 + 0.12 * low) * exp(-d2 / (2 * s2 * s2));
+    el = sglow[1].w - ay;
+    g += sglow[2].x * 0.42 * exp(-dx * dx / (2 * 0.55 * 0.55)) * (el <= 0 ? 1.0 : exp(-el * el / (2 * 0.10 * 0.10)));
+    return min(g * sglow[3].x, 0.85);
+}
+
+/* into the fog by the distance on the map; with "True colour"'s glow the fog's colour lit by the
+ * sun there first, as the game's fogged land (truecol.c: glow_px on the fog colour, then mixed) */
 float3 fogged(float3 c, float3 view)
 {
     if (fog.z < 0.5)
@@ -140,7 +168,15 @@ float3 fogged(float3 c, float3 view)
     float3 p = view - mz.xyz;
     float2 d2 = float2(dot(inv0.xyz, p), dot(inv2.xyz, p));      /* (ey, ex): squares from the viewer */
     float t = saturate((length(d2) - fog.x) / max(fog.y - fog.x, 1e-3));
-    return lerp(c, fog_colour.rgb, t * t * (2.0 - t));
+    float3 fc = fog_colour.rgb;
+    if (sglow[0].x > 0.5 && sglow[3].y > 0.5) {
+        float l = floor(fog_glow(g_px) * 256.0) / 256.0;
+        if (l > 0) {                    /* lighter by the light, and toward its colour by half as much */
+            fc += (1.0 - fc) * l * sglow[2].yzw;
+            fc = lerp(fc, sglow[2].yzw, floor(l * 128.0) / 256.0);
+        }
+    }
+    return lerp(c, fc, t * t * (2.0 - t));
 }
 
 int colour_at(int2 t, int layer)
@@ -303,6 +339,7 @@ float3 watered(float3 ground, float2 uv, int layer, float L, int lt, float tpp, 
 
 float4 main(PSInput i) : SV_Target0
 {
+    g_px = i.pos.xy * sglow_px.xy;
     int layer = (int)round(i.sel.x);
     int lt = (int)round(i.sel.y);
     /* the game's row is the light's whole part: half a row down makes the mix centred on it */
