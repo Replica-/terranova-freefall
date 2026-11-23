@@ -168,9 +168,14 @@ typedef struct {
     unsigned far_gen;                   /* the far land kept on the card (port_gl_far_draw): its mesh, 0 none */
     float far_d[2];                     /* ... its square less the viewer */
     float far_tex[64], far_lt[16];      /* ... the layers of its textures and light tables */
+    float shim[PORT_GL_SHIMMERS][8];    /* the shimmering discs (port_gl_shimmer): middle, half sizes,
+                                         * the offset (pixels) */
+    int nshim;
 } Capture;
 
 static Capture *cur;
+static float shim_v[PORT_GL_SHIMMERS][8];   /* the picture drawn's shimmering discs (for port_gl_state) */
+static int shim_n, shim_w, shim_h;
 #define SKY_ROWS_MAX 2048               /* "True colour"'s clouds on the card (port_gl_sky): rows at most */
 static float grade[260];                /* the colour settings (port_gl_grade): 256 per channel, 4 a
                                          * float4, then the colour's strength */
@@ -247,6 +252,7 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     c->ws_on = 0;
     c->nrings = 0;
     c->grid_nx = 0;
+    c->nshim = 0;
     c->wx_kind = -1;
     c->dropped = 0;
     last_tex = last_lt = -1;
@@ -255,6 +261,28 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     port_gl_gen++;
     port_gl_shc = sh_buf;
     port_gl_fxsh = NULL;                /* (port_gl_fx gives it, cleared, on the drawing's first effect) */
+}
+
+int port_gl_shimmer(const uint8_t *at, int w, int h, int dx, int dy)
+{
+    Capture *c = cur;
+    ptrdiff_t i, x;
+    float *s;
+    if (!c || !c->canvas || c->W <= 0 || w <= 0 || h <= 0)
+        return 0;
+    i = at - c->canvas;
+    x = (i % c->W + c->W) % c->W;       /* (its corner may lie left of the canvas, or above it) */
+    if (c->nshim == PORT_GL_SHIMMERS)
+        return 1;                       /* (more than that in one picture: the rest left out) */
+    s = c->shim[c->nshim++];
+    s[0] = (float)x + w * 0.5f;
+    s[1] = (float)((i - x) / c->W) + h * 0.5f;
+    s[2] = w * 0.5f;
+    s[3] = h * 0.5f;
+    s[4] = (float)dx;
+    s[5] = (float)dy;
+    s[6] = s[7] = 0;
+    return 1;
 }
 
 void port_gl_view(const float m[9], const float mz[3], int fog, float start, float end, int colour)
@@ -1850,6 +1878,10 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         drawn_serial = c->serial;
         drawn_pal = pk;
     }
+    shim_n = c->nshim;                  /* its shimmering discs, for the mixing (port_gl_state) */
+    shim_w = c->W;
+    shim_h = c->H;
+    memcpy(shim_v, c->shim, sizeof shim_v);
 
     port_hd_frame();                    /* "Ground pack" (hdground.c): each texture's layer, if any */
     for (i = 0; i < c->ntex; i++) {
@@ -2547,7 +2579,7 @@ const uint16_t *port_gl_mask_any(void *capture, int row)
 
 SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy, float a)
 {
-    float map[32 + 260 + 60 + PORT_GL_RINGS * 8];
+    float map[32 + 260 + 60 + PORT_GL_RINGS * 8 + 4 + PORT_GL_SHIMMERS * 8];
     if (!port_gl || broken || r != g_r || !color || !wx_tex || !obj_tex || !fx_tex || !refl_tex || !sky_rows_tex)
         return NULL;
     /* a new picture size: made again with the new targets (by their generation, not the colour
@@ -2633,6 +2665,14 @@ SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy,
     memcpy(map + 16, sky_glow, sizeof sky_glow);
     memcpy(map + 32, grade, sizeof grade);
     memcpy(map + 32 + 260, wg_u, sizeof wg_u);
+    {   /* the shimmering discs (port_gl_shimmer): how many, the canvas; each one's values */
+        float *sh = map + 32 + 260 + 60 + PORT_GL_RINGS * 8;
+        sh[0] = (float)shim_n;
+        sh[1] = (float)shim_w;
+        sh[2] = (float)shim_h;
+        sh[3] = 0;
+        memcpy(sh + 4, shim_v, sizeof shim_v);
+    }
     SDL_SetGPURenderStateFragmentUniforms(mix, 0, map, sizeof map);
     return mix;
 }

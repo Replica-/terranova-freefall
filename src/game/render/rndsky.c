@@ -209,6 +209,11 @@ static void s3d_shimmer(long x, long y, long w, long h, long k)
          t = cv->gc.clip.f.top >> 16, b = cv->gc.clip.f.bot >> 16, j;
     x -= w / 2;
     y -= h / 2;
+    /* GPU rendering, the main view: the card bends the whole picture there (its ground, objects
+     * and effects, which this canvas has only plain marks of) and the canvas stays as it is */
+    if (port_gl_capturing && port_gl_obj_canvas(cv->bm.bits) &&
+        port_gl_shimmer(cv->bm.bits + y * cv->bm.row + x, (int)w, (int)h, (int)dx, (int)dy))
+        return;
     for (j = 0; j < h; j++) {
         long start, len, a, e, yy = y + j;
         uchar *p;

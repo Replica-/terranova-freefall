@@ -99,6 +99,9 @@ cbuffer Map : register(b0, space3) {
                      * traced places (on), their step across, down, the fade's rows */
     float4 wring[64];   /* the rings (rndsky.c wr_rings): the middle (the map's x, y), radius,
                          * strength; wavelength, a splash's (1), its start's strength, its age */
+    float4 shimn;       /* the shimmering discs (gpuland.h port_gl_shimmer): how many, the canvas (w, h) */
+    float4 shim[32];    /* ... each: its middle and half sizes (canvas pixels); the offset its pixels
+                         * are shown from */
 };
 
 #define WATER_HS (1.0 / 24.0)           /* the view's height unit in squares */
@@ -339,8 +342,35 @@ struct PSInput {
     VK(location(1)) float2 v_uv : TEXCOORD1;
 };
 
+float4 shade(float2 v_uv, float4 v_color);
+
+/* the 3D's pixels (not the HUD's) inside a shimmering disc are shown from its offset, as the game
+ * moves the canvas's (rndsky.c s3d_shimmer), here with the card's ground, objects and effects */
 float4 main(PSInput i) : SV_Target
 {
+    float2 v = i.v_uv;
+    if (shimn.x > 0.5) {
+        float2 p = float2(v.x * map.x, v.y * map.y + map.z) * shimn.yz;
+        for (int k = 0; k < 16 && k < (int)shimn.x; k++) {
+            float2 q = (p - shim[2 * k].xy) / shim[2 * k].zw;
+            if (dot(q, q) <= 1.0) {
+                float2 s = (p + shim[2 * k + 1].xy) / shimn.yz;
+                float2 sv = float2(s.x / map.x, (s.y - map.z) / map.y);
+                float ad = u_texture.Sample(u_sampler, v).a * 255.0, as = u_texture.Sample(u_sampler, sv).a * 255.0;
+                if (ad > 247.5 && ad < 254.5 && as > 247.5 && as < 254.5)
+                    v = sv;
+                break;
+            }
+        }
+    }
+    return shade(v, i.v_color);
+}
+
+float4 shade(float2 v_uv, float4 v_color)
+{
+    PSInput i;
+    i.v_uv = v_uv;
+    i.v_color = v_color;
     float4 c = u_texture.Sample(u_sampler, i.v_uv);
     float a = c.a * 255.0;
     if (abs(a - 248.0) < 0.5) {         /* the clouds (the game's colour when the card has none) */

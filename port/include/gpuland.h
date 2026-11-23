@@ -172,6 +172,14 @@ int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, flo
                int mirror, float op, const float *fit);
 extern uint16_t *port_gl_fxsh;
 
+/* the game's thread (rndsky.c s3d_shimmer), the main view caught: a shimmering disc (the air bent
+ * over heat): the w x h ellipse whose top left corner is at on the sharp canvas, each of its pixels
+ * shown from (dx, dy) pixels away.  1: the card does it, on the whole picture (the game's ground,
+ * objects and effects there; gpuland_mix.frag.hlsl), and the caller leaves the canvas as it is;
+ * 0: the game's (it moves the canvas's pixels) */
+#define PORT_GL_SHIMMERS 16
+int port_gl_shimmer(const uint8_t *at, int w, int h, int dx, int dy);
+
 /* "Special FX" (port/mods/specialfx.c), the game's thread while the main view is caught: the frame's
  * explosions and beams as quads in view space, drawn premultiplied into the weather's layer
  * faded against the ground's depth (gpusfx shaders); a[0..2] the point, a[3] its kind (SFX_K_ below)
