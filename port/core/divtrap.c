@@ -213,10 +213,64 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *e)
     return fix_divide(&r) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* the code address a in a loaded module (the program or a DLL): its file name and offset in it */
+static int module_at(uintptr_t a, char *name, size_t n, uintptr_t *off)
+{
+    MEMORY_BASIC_INFORMATION mb;
+    HMODULE m;
+    char path[MAX_PATH];
+    const char *b;
+    if (!a || !VirtualQuery((LPCVOID)a, &mb, sizeof mb) || mb.State != MEM_COMMIT ||
+        !(mb.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+        return 0;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)a, &m) || !GetModuleFileNameA(m, path, sizeof path))
+        return 0;
+    b = strrchr(path, '\\');
+    snprintf(name, n, "%s", b ? b + 1 : path);
+    *off = a - (uintptr_t)m;
+    return 1;
+}
+
+/* more of a crash for the log: the thread (its name, if it has one), the registers, and the
+ * code addresses on the stack in any module (a crash outside the game's routines: SDL, the
+ * graphics driver, a DLL put into the program from outside) */
+static void crash_more(const CONTEXT *c)
+{
+    typedef HRESULT (WINAPI *GetDesc)(HANDLE, PWSTR *);
+    GetDesc gd = (GetDesc)(void (*)(void))GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetThreadDescription");
+    PWSTR desc = NULL;
+    char name[MAX_PATH];
+    uintptr_t off;
+    int i, shown = 0;
+    if (gd && SUCCEEDED(gd(GetCurrentThread(), &desc)) && desc) {
+        port_log("Thread %lu \"%ls\"\n", (unsigned long)GetCurrentThreadId(), desc);
+        LocalFree(desc);
+    } else
+        port_log("Thread %lu\n", (unsigned long)GetCurrentThreadId());
+    port_log("eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX\n",
+             (unsigned long)c->Eax, (unsigned long)c->Ebx, (unsigned long)c->Ecx, (unsigned long)c->Edx,
+             (unsigned long)c->Esi, (unsigned long)c->Edi, (unsigned long)c->Ebp, (unsigned long)c->Esp);
+    port_log("Code addresses on the stack (nearest first):\n");
+    for (i = 0; i < 4096 && shown < 32; i++) {
+        uint32_t v;
+        MEMORY_BASIC_INFORMATION mb;
+        const uint32_t *p = (const uint32_t *)(uintptr_t)c->Esp + i;
+        if (!VirtualQuery(p, &mb, sizeof mb) || mb.State != MEM_COMMIT)
+            break;
+        v = *p;
+        if (module_at(v, name, sizeof name, &off)) {
+            port_log("  [esp+%03X] %s+0x%lX\n", (unsigned)(i * 4), name, (unsigned long)off);
+            shown++;
+        }
+    }
+}
+
 static LONG WINAPI on_crash(EXCEPTION_POINTERS *e)
 {
     char what[64];
     DWORD code = e->ExceptionRecord->ExceptionCode;
+    static int more;
 
     if (code == EXCEPTION_ACCESS_VIOLATION)
         snprintf(what, sizeof what, "bad memory %s at %08lX",
@@ -225,6 +279,8 @@ static LONG WINAPI on_crash(EXCEPTION_POINTERS *e)
     else
         snprintf(what, sizeof what, "exception %08lX", (unsigned long)code);
     crash_report(what, e->ContextRecord->Eip, e->ContextRecord->Esp);
+    if (!more++)
+        crash_more(e->ContextRecord);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
