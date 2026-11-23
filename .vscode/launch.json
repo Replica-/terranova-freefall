@@ -97,6 +97,25 @@
             ]
         },
         {
+            // as above, without building first: runs the tnfree.exe already in build under gdb
+            "name": "Terra Nova: Freefall (debug, no build)",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": [
+                "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN",
+                "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue"
+            ],
+            "cwd": "${workspaceFolder}/build",
+            "externalConsole": false,
+            "MIMode": "gdb",
+            "miDebuggerPath": "C:\\msys64\\usr\\bin\\gdb.exe",
+            "symbolLoadInfo": { "loadAll": false, "exceptionList": "tnfree.exe" },
+            "setupCommands": [
+                { "description": "Pass divide traps to the game", "text": "handle SIGFPE nostop noprint pass" }
+            ]
+        },
+        {
             "name": "Terra Nova: Freefall (test battle)",
             "type": "cppdbg",
             "request": "launch",
