@@ -20,7 +20,8 @@
  *   FREEFALL_LOCKSTEP=file           turns lockstep on; the frame dumps go there ("-": no dumps)
  *   FREEFALL_LOCKSTEP_SHOTS=n,n,...  the whole window as shown saved at the start of these frames
  *                                    (FREEFALL_LOCKSTEP_SHOT=prefix, + "fNNNNN.bmp"), then the
- *                                    program quits
+ *                                    program quits (also with --bench, FREEFALL_LOCKSTEP unset:
+ *                                    the benchmark course's frames)
  *   FREEFALL_LOCKSTEP_MISSION=n      mission to start (default 1; 0 = stay in the shell)
  *   FREEFALL_LOCKSTEP_FROM=n         first frame to dump (default 2, where frame.py's mission
  *                                    snapshot is taken)
@@ -335,6 +336,8 @@ static void write_map(const char *path)
 void port_lockstep_init(void)
 {
     const char *s = getenv("FREEFALL_LOCKSTEP");
+    shots = getenv("FREEFALL_LOCKSTEP_SHOTS");      /* (also in --bench: shots of its course) */
+    shot_prefix = getenv("FREEFALL_LOCKSTEP_SHOT");
     if (port_bench) {
         port_lockstep = 1;
         port_bench_init(&mission, &tpf);
@@ -350,8 +353,6 @@ void port_lockstep_init(void)
             port_fatal("lockstep: cannot write %s\n", s);
         write_map(s);
     }
-    shots = getenv("FREEFALL_LOCKSTEP_SHOTS");
-    shot_prefix = getenv("FREEFALL_LOCKSTEP_SHOT");
     if ((s = getenv("FREEFALL_LOCKSTEP_MISSION")) != NULL) mission = atol(s);
     if ((s = getenv("FREEFALL_LOCKSTEP_FROM")) != NULL) dump_from = atol(s);
     if ((s = getenv("FREEFALL_LOCKSTEP_FRAMES")) != NULL) dump_frames = atol(s);
