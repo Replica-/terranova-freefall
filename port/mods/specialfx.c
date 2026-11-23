@@ -68,7 +68,8 @@ int port_sfx_on;                        /* the setting (screen.c: screen_special
 
 /* ------------------------------------------------------------------ the kinds of explosion */
 /* (the hits, after BK_N: hit_make, no recipe) */
-enum { BK_FIRE, BK_BLAST, BK_BIG, BK_ENERGY, BK_N, BK_DIRT = BK_N + 1, BK_SPLASH, BK_METAL, BK_SPRAY, BK_LAST = BK_SPRAY };
+enum { BK_FIRE, BK_BLAST, BK_BIG, BK_ENERGY, BK_SMOKE, BK_GLOW, BK_N, BK_DIRT = BK_N + 1, BK_SPLASH, BK_METAL, BK_SPRAY,
+       BK_LAST = BK_SPRAY };
 #define HIT_LIFE 2.2f                   /* how long a hit lives (s): its dust or mist */
 typedef struct {
     float fire_life, smoke_life;        /* s */
@@ -82,6 +83,8 @@ static const Recipe recipes[BK_N] = {
     /* an explosion */       { 1.4f, 6.0f, 2.5f, 1.3f, 1.0f, 1.2f, 24, 18, 46, 8, 1.3f },
     /* a big explosion */    { 2.4f, 9.0f, 5.5f, 1.8f, 1.4f, 1.8f, 38, 30, 70, 16, 1.5f },
     /* an energy hit */      { 0.0f, 0.0f, 0.0f, 0.8f, 0.6f, 0.7f, 0, 0, 26, 0, 1.8f },
+    /* smoke (a puff, a column) */ { 0.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 14, 0, 0, 0.0f },
+    /* a glow */             { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0, 0, 0, 0, 0.0f },
 };
 
 typedef struct {
@@ -440,12 +443,14 @@ static void boom_make(const Boom *b, float t)
         w[1] = C[1] + sinf(ang) * out * S * 0.5f * (1 - expf(-a * 2.5f)) + S * 0.05f * a;
         w[2] = C[2] + S * (0.2f + 0.3f * a);
         tv(w, v);
-        heat = expf(-a * 2.2f);
+        heat = R->nfire || R->flash > 0 ? expf(-a * 2.2f) : 0;    /* (plain smoke: no fire to light it) */
         g = 0.12f + 0.08f * rnd(s, k + 4) + 0.12f * p;     /* dark, greyer as it thins */
+        if (b->kind == BK_SMOKE)        /* the game's smoke puffs and columns: grey and see-through */
+            g += 0.22f;
         col[0] = (g + 0.55f * heat) * keep + fog_rgb[0] * fog;
         col[1] = (g + 0.24f * heat) * keep + fog_rgb[1] * fog;
         col[2] = (g + 0.05f * heat) * keep + fog_rgb[2] * fog;
-        col[3] = 0.78f * (p < 0.1f ? p / 0.1f : 1.0f) * powf(1 - p, 0.9f) * (1 - fog * 0.5f);
+        col[3] = (b->kind == BK_SMOKE ? 0.42f : 0.78f) * (p < 0.1f ? p / 0.1f : 1.0f) * powf(1 - p, 0.9f) * (1 - fog * 0.5f);
         quad(v, S * (0.35f + 0.25f * rnd(s, k + 5)) * (0.8f + 2.2f * sqrtf(p)), PI2 * rnd(s, k + 6) + a * 0.3f,
              SFX_K_SMOKE, rnd(s, k + 7) * 10, p, col, 0.5f);
     }
@@ -826,7 +831,27 @@ int port_sfx_sprite(void *anim, long slot, long ref, fix scale, fix x, fix y, fi
     case 1189: kind = BK_METAL; break;
     case 1166:
     case 1173: kind = BK_SPRAY; break;
-    default: return 0;
+    /* the game's other effect animations (docs/modding/EFFECT-PACKS.md), by what their frames show */
+    case 1165:                          /* small red sprays */
+    case 1172:
+    case 1174: kind = BK_SPRAY; break;
+    case 1168:                          /* a blast throwing up rock and debris */
+    case 1176: kind = BK_BLAST; break;  /* a fireball with sparks */
+    case 1169:                          /* a red ring spreading */
+    case 1178: kind = BK_ENERGY; break; /* a glowing bloom */
+    case 1177: kind = BK_DIRT; break;   /* a burst of brown dust */
+    case 1181: kind = BK_METAL; break;  /* small white sparks */
+    case 1185:                          /* a smoke puff, a smoke column (see-through in the game) */
+    case 1186: kind = BK_SMOKE; break;
+    case 1187: kind = BK_GLOW; break;   /* a glow */
+    default: {
+        static unsigned char told[64];  /* (each left to the game once, in tnfree.log) */
+        if (id >= 1160 && id < 1224 && !told[id - 1160]) {
+            told[id - 1160] = 1;
+            port_log("Special FX: res %lu left to the game's drawing\n", id);
+        }
+        return 0;
+    }
     }
     for (i = 0; i < BOOMS; i++)
         if (booms[i].used && booms[i].anim == anim && booms[i].slot == slot && booms[i].kind == kind &&
@@ -1088,9 +1113,9 @@ static void dots_make(void)
  * the lasers' red dots): sparks of its colour where it ended (its tracer and its particles are the
  * game's, drawn in high definition: beam_make, port_sfx_dot).
  * FREEFALL_SFX_TEST=<n> (testing): each shot also sets off an explosion of kind n (0 a death's
- * fireball, 1 an explosion, 2 a big one, 3 an energy hit, 4 a big one and a building destroyed) a
- * square wide where it ended, or a hit of kind n (5 dirt, 6 a splash, 7 metal, 8 a red spray) 0.3
- * squares wide. */
+ * fireball, 1 an explosion, 2 a big one, 3 an energy hit, 4 a big one and a building destroyed,
+ * 9 smoke, 10 a glow) a square wide where it ended, or a hit of kind n (5 dirt, 6 a splash, 7 metal,
+ * 8 a red spray) 0.3 squares wide. */
 int port_sfx_shot_ptc;                  /* sfx.c: a shot is making its particles */
 #define PTC_HANDLES 1024
 static unsigned char ptc_shot[PTC_HANDLES];     /* each particle group's handle: a shot's (1) */
@@ -1134,16 +1159,19 @@ void port_sfx_shot(fix x, fix y, fix z, fix nx, fix ny, fix nz, int color, int k
     b->life = 0.6f;
     memcpy(b->rgb, e.glow, sizeof b->rgb);
     b->has_rgb = 1;
-    if (test == BK_N)                   /* (testing: a building destroyed) */
+    if (test == 4)                      /* (testing: a building destroyed) */
         ruin_start(b->x, b->y, 1.0f, b->seed ^ 0x777u, b->t0);
-    if (test >= 0 && test <= BK_LAST) { /* (testing) */
+    if (test >= 0 && test <= 10) {      /* (testing: the test's number, its kind) */
+        static const int tk[11] = { BK_FIRE, BK_BLAST, BK_BIG, BK_ENERGY, BK_BIG, BK_DIRT, BK_SPLASH, BK_METAL,
+                                    BK_SPRAY, BK_SMOKE, BK_GLOW };
         Boom *t = &booms[(k + 1) % BOOMS];
+        int hit = tk[test] > BK_N;
         memcpy(t, b, sizeof *t);
-        t->kind = test == BK_N ? BK_BIG : test;
-        t->size = test > BK_N ? 0.3f : 1.0f;
+        t->kind = tk[test];
+        t->size = hit ? 0.3f : 1.0f;
         t->seed ^= 0x1234567u;
-        t->life = test > BK_N ? HIT_LIFE : 6.0f;
-        if (test > BK_N)
+        t->life = hit ? HIT_LIFE : 6.0f;
+        if (hit)
             t->has_rgb = 1;             /* (the shot's colour) */
     }
 }

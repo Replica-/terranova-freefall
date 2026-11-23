@@ -93,7 +93,7 @@ The effect animations are resources 1165 to 1193. The ones known so far:
 | `1182` | Brown sparks | explosive hits in water |
 | `1185`, `1186`, `1187` | Smoke puff, smoke column, glow | see-through effects in the game; a pack's pictures are see-through by their alpha |
 
-With **Special FX** on (Display page, with GPU rendering), the explosions are made on the graphics card instead, whether or not the pack has pictures for them: a death's fireball (`1171` and the deaths' own folders), `1190`, `1191`, `1193` and `1180`; so are the hits `1182`, `1179`, `1188`, `1189`, `1166` and `1173`. The pack's pictures for these draw them only with Special FX off.
+With **Special FX** on (Display page, with GPU rendering), the explosions are made on the graphics card instead, whether or not the pack has pictures for them: a death's fireball (`1171` and the deaths' own folders), `1190`, `1191`, `1193` and `1180`; so are the hits `1182`, `1179`, `1188`, `1189`, `1166` and `1173`, and the game's other effects: the sprays `1165`, `1172` and `1174`, the blasts `1168` and `1176`, the red ring `1169` and the bloom `1178` (as energy hits), the dust `1177`, the sparks `1181`, the smoke `1185` and `1186` and the glow `1187`. The pack's pictures for these draw them only with Special FX off.
 
 Not played by the game (version 1.09): 1167, 1170, 1175, 1183, 1184, 1192 (four of them are the deaths' folders above; Tree explosion uses 1170 and 1175 too).
 
