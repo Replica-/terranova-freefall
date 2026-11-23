@@ -6,6 +6,22 @@
 
 This fork moves Terra Nova's 3D world from the original software renderer onto the graphics card: full colour instead of the 256-colour palette, textures that no longer swim as you move, and room for better rain, snow, explosions, water and per-pixel effects. The original project, which this builds on, is [Cyber1on/terranova-freefall](https://github.com/Cyber1on/terranova-freefall).
 
+### Performance: GPU renderer vs software (CPU) renderer
+
+The built-in benchmark (`tnfree --bench`: a fixed course through mission 3 over open ground, a lake and a forest, every frame drawn as fast as the PC can), 1920x1080, the Freefall settings, Ryzen 7 5800X and RTX 3080. Each figure is the median of four runs.
+
+| 3D resolution | Software renderer (CPU) | GPU renderer | Difference |
+|---|---|---|---|
+| **6x** | 51 fps, 19.5 ms a frame (95% under 27.6 ms) | **112 fps**, 9.0 ms a frame (95% under 12.4 ms) | **2.2x the frame rate**, frames take 54% less time |
+| **4x** | 94 fps, 10.7 ms (95% under 14.2 ms) | **113 fps**, 8.9 ms (95% under 12.3 ms) | **20% faster** |
+| **Off** | 210 fps, 4.8 ms (95% under 6.2 ms) | **232 fps**, 4.3 ms (95% under 5.4 ms) | **10% faster** |
+| **6x, by the lake in the goggles** (the hardest scene) | 41 fps | **86 fps** | **2.1x** |
+
+- **The GPU renderer is now faster at every setting.** At the start of the GPU work it was 10–15% *slower* at 4x and off (85 fps against 95 and 101), because the processor still drew most of its own picture beside the card's. Moving the water, the sky's clouds, the far land, fog and effects onto the card, and keeping the processor's ground plain, turned that around.
+- **6x costs the GPU renderer almost nothing over 4x** (112 against 113 fps): the processor draws its picture at no more than 4x and the card draws the full 6x. The software renderer drops from 94 to 51 fps.
+- **The display's own work** (turning the game's picture into what the screen shows, and sending it to the card) at 2560x1440: the display thread went from about 40% busy to under a quarter, by sending the cockpit's layers to the card only in the rows that change, and working out the helmet frame once for each of the game's pixels instead of each screen pixel.
+- The game itself runs at 25 or 60 frames a second; these figures are how much headroom is left. The first run after a start was up to 30% slower for both renderers (nothing cached yet), and later runs varied by about 10%, but the GPU renderer was ahead in every run at every setting.
+
 ### How GPU rendering works
 
 Terra Nova draws its world on the processor, into a 256-colour picture that the game's own logic also reads (what you see through the probe, what the AI can see). GPU rendering keeps that picture for the game and replaces only what you see:
@@ -75,15 +91,7 @@ Its cost: with big explosions going off, frame times stay within the run-to-run 
 
 ### Frame rate and smoothness
 
-Measured with the built-in benchmark (`tnfree --bench`: a fixed course through mission 3, every frame drawn as fast as the PC can) on a Ryzen 7 5800X with an RTX 3080, 1920x1080, the Freefall settings:
-
-| 3D resolution | Software renderer | GPU renderer | |
-|---|---|---|---|
-| 6x | 46 fps (95% of frames under 31.9 ms) | **71 fps** (95% under 18.2 ms) | GPU **54% faster**; by the lake in the goggles 37 → 59 fps |
-| 4x | 95 fps | 85 fps | GPU 10% slower |
-| Off | 101 fps | 85 fps | GPU 15% slower |
-
-At 6x the GPU renderer is clearly faster, because the processor no longer texture-maps the ground and draws its own picture at 4x while the card draws at 6x (a walk in mission 3 at 2560x1440 with 6x and water High: median frame 19.1 → 9.3 ms, frames over 16.7 ms 433 → 2 of 570). At 4x and below the processor still draws its picture alongside the card's, so GPU rendering costs a little; every setting stays well above the game's 60 frames a second. The gains grow as more of the world moves to the card.
+The frame rates, GPU renderer against software renderer, are in [Performance](#performance-gpu-renderer-vs-software-cpu-renderer) at the top. A walk in mission 3 at 2560x1440 with 6x and water High, software renderer → GPU renderer: median frame 19.1 → 9.3 ms, frames over 16.7 ms 433 → 2 of 570.
 
 A steady frame rate isn't enough on its own: on a 120 Hz display, looking around also has to be even. These fixes made that so:
 
