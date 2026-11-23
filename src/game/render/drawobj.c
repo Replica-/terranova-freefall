@@ -770,6 +770,12 @@ void drawobj_29BE78(GameEntity *e, uchar *bm, fix scale, long shade)
             grd_canvas->gc.fill_parm = restore;
         return;
     }
+    /* GPU rendering (port/mods/effects.c): the card draws it, in full colour, filtered */
+    if (port_s3d_on && b->type != 5 && port_gl_sprite(b, x0, y0, w, h, (const uchar *)clut)) {
+        if (restore == (long)planet_tab3b)
+            grd_canvas->gc.fill_parm = restore;
+        return;
+    }
 #endif
     if (b->type == 5) {
         if (ff_cam.probe != 0 && *ff_cam.probe_ptr == 0xFF) {

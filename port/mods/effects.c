@@ -45,6 +45,7 @@
 #include "fxpack.h"
 #include "gpuland.h"
 int port_water_obj_live(void);          /* rndsky.c: an object caught for its water reflection */
+extern int port_water_full;             /* "Water reflection": 1 Medium, 2 High */
 #include <stdio.h>
 #include <stdlib.h>
 #define STB_IMAGE_WRITE_STATIC
@@ -429,38 +430,52 @@ static uchar mix(long o, long c, long a)
                       mx_b[o] + (mx_b[c] - mx_b[o]) * a / 255);
 }
 
+/* the light row clut as colour * a + b per channel (fit[0..2] a, fit[3..5] b), least squares over
+ * a picture's colours, as many times as it has each (cnt; only the colours cols[0 .. ncols - 1]
+ * when cols, the ones it has: the others' weight is a hundredth) */
+static void light_fit_of(const long *cnt, const uchar *cols, int ncols, const uchar *clut, float fit[6])
+{
+    int i, k, n = cols ? ncols : 256;
+    for (k = 0; k < 3; k++) {
+        const long *ch = k == 0 ? mx_r : k == 1 ? mx_g : mx_b;
+        double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, a, b;
+        for (i = 0; i < n; i++) {
+            int c = cols ? cols[i] : i;
+            double wt = cnt[c] + 0.01, X = ch[c] / 255.0, Y = ch[clut[c]] / 255.0;
+            sw += wt;
+            sx += wt * X;
+            sy += wt * Y;
+            sxx += wt * X * X;
+            sxy += wt * X * Y;
+        }
+        a = sxx * sw - sx * sx > 1e-12 ? (sxy * sw - sx * sy) / (sxx * sw - sx * sx) : 0;
+        b = (sy - a * sx) / sw;
+        fit[k] = (float)a;
+        fit[3 + k] = (float)b;
+    }
+}
+
+static void light_fit(const long *cnt, const uchar *clut, float fit[6])
+{
+    light_fit_of(cnt, NULL, 0, clut, fit);
+}
+
 /* GPU rendering (port/video/gpuland.c): the picture handed to the card in its own colours and alpha,
- * the light row clut as colour * a + b per channel (least squares over the picture's colours, as
- * many times as it has each), and the canvas's pixels it would cover (xa .. xb, ya .. yb: alpha 16
- * or more) noted for it instead of drawn; 0 when the card does not take it */
+ * the light row clut fitted (light_fit), and the canvas's pixels it would cover (xa .. xb, ya .. yb:
+ * alpha 16 or more) noted for it instead of drawn; 0 when the card does not take it */
 static int gl_draw(const FxPic *p, long x0, long y0, long w, long h, const uchar *clut, long op, int mirror,
                    long xa, long xb, long ya, long yb)
 {
     static long cnt[256];
     float fit[6];
     grs_canvas *cv = grd_canvas;
-    long x, y, row = cv->bm.row, c, k;
+    long x, y, row = cv->bm.row, c;
     if (clut) {
         memset(cnt, 0, sizeof cnt);
         for (c = 0; c < (long)p->w * p->h; c++)
             if (p->rgba[c * 4 + 3] >= 16)
                 cnt[p->pix[c]]++;
-        for (k = 0; k < 3; k++) {
-            const long *ch = k == 0 ? mx_r : k == 1 ? mx_g : mx_b;
-            double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, a, b;
-            for (c = 0; c < 256; c++) {
-                double wt = cnt[c] + 0.01, X = ch[c] / 255.0, Y = ch[clut[c]] / 255.0;
-                sw += wt;
-                sx += wt * X;
-                sy += wt * Y;
-                sxx += wt * X * X;
-                sxy += wt * X * Y;
-            }
-            a = sxx * sw - sx * sx > 1e-12 ? (sxy * sw - sx * sy) / (sxx * sw - sx * sx) : 0;
-            b = (sy - a * sx) / sw;
-            fit[k] = (float)a;
-            fit[3 + k] = (float)b;
-        }
+        light_fit(cnt, clut, fit);
     }
     if (!port_gl_fx(p->rgba, p->w, p->h, p, (float)x0, (float)y0, (float)(x0 + w), (float)(y0 + h), mirror,
                     op >= 256 ? 1.0f : op / 256.0f, clut ? fit : NULL))
@@ -541,6 +556,242 @@ int port_fx_blit(const uchar *bits, long x0, long y0, long w, long h, const ucha
     if (!p || p->pix != bits || w <= 0 || h <= 0 || w > 0x7FFF || h > 0x7FFF)
         return 0;
     draw_alpha(p, x0, y0, w, h, clut, 256, 0);
+    return 1;
+}
+
+/* ------------------------------------------------------------------ the game's sprites on the card */
+
+/* GPU rendering (port_gl_sprite, from drawobj_29BE78): a sprite of the game's own (a tree, a bush, a
+ * rock, the objects pack's picture, an effect's frame without a pack picture) handed to the card as
+ * a picture in the palette's full colours, made once for the bitmap and palette and kept (at most
+ * GLS_DIM a side: a bigger one, an objects pack's, is shrunk by averaging), lit by its light row's
+ * fit (light_fit: the shade and the distance's haze), and the canvas's pixels it covers noted for
+ * it instead of drawn, so the game's drawing order still says what is in front.  A kept picture is
+ * let go of only GLS_HOLD captures after its last use: the display's thread copies it to the card
+ * when it draws the capture that used it.  Not in the infrared, not translucent ones, not one the
+ * water's reflection High catches (port_water_obj_live: it finds an object's pixels on the canvas),
+ * and none with Medium (it mirrors the canvas's pixels: the trees would be gone from the water) */
+#define GLS_N 2048                      /* pictures kept */
+#define GLS_PROBE 16                    /* ... places looked at for one */
+#define GLS_HOLD 16
+#define GLS_DIM 256                     /* the card's pictures at most (gpuland.c FX_DIM) */
+#define GLS_PX (1024 * 1024)            /* the game's bitmap at most */
+#define GLS_FITS 20                     /* light rows' fits kept for a picture (16 shades, a few more) */
+typedef struct {
+    const uchar *clut;                  /* the light row, and a few of its entries */
+    ulong sig;
+    float fit[6];
+} GlFit;
+typedef struct {
+    const uchar *bits;                  /* the game's bitmap: its pixels, size, type, first bytes */
+    ulong pal, sig;
+    short bw, bh, type;
+    unsigned used, id;                  /* the capture it was last used in; its key on the card */
+    int w, h;                           /* the card's picture */
+    uchar *rgba;
+    uchar *sol;                         /* the game's bitmap's pixels drawn: 1 (bw x bh) */
+    long cnt[256];                      /* its colours, how many of each */
+    uchar cols[256];                    /* ... the ones it has */
+    int ncols;
+    GlFit fits[GLS_FITS];               /* the light rows' fits, the last used first */
+} GlSpr;
+static GlSpr gls[GLS_N];
+static unsigned gls_ids;
+
+static ulong gls_sig(const grs_bitmap *b)
+{
+    ulong k = 2166136261u;
+    int i;
+    for (i = 0; i < 32; i++)
+        k = (k ^ b->bits[i]) * 16777619u;
+    return k;
+}
+
+/* s made for the bitmap b (its pixels unpacked to px) */
+static int gls_make(GlSpr *s, const grs_bitmap *b, const uchar *px)
+{
+    int bw = b->w, bh = b->h, k = 1, w, h, x, y, trans = b->type == BMT_RSD8 || (b->flags & BMF_TRANS);
+    while ((bw + k - 1) / k > GLS_DIM || (bh + k - 1) / k > GLS_DIM)
+        k++;
+    w = (bw + k - 1) / k;
+    h = (bh + k - 1) / k;
+    s->rgba = malloc((size_t)w * h * 4);
+    s->sol = malloc((size_t)bw * bh);
+    if (!s->rgba || !s->sol) {
+        free(s->rgba);
+        free(s->sol);
+        s->rgba = s->sol = NULL;
+        return 0;
+    }
+    memset(s->cnt, 0, sizeof s->cnt);
+    for (x = 0; x < bw * bh; x++) {
+        s->sol[x] = (uchar)(!trans || px[x]);
+        if (s->sol[x])
+            s->cnt[px[x]]++;
+    }
+    for (y = 0; y < h; y++)             /* each k x k block: its drawn pixels' mean, alpha their share */
+        for (x = 0; x < w; x++) {
+            long r = 0, g = 0, bl = 0, n = 0, all = 0, i, j;
+            uchar *d = s->rgba + ((size_t)y * w + x) * 4;
+            for (j = y * k; j < y * k + k && j < bh; j++)
+                for (i = x * k; i < x * k + k && i < bw; i++) {
+                    all++;
+                    if (s->sol[j * bw + i]) {
+                        uchar c = px[j * bw + i];
+                        r += mx_r[c];
+                        g += mx_g[c];
+                        bl += mx_b[c];
+                        n++;
+                    }
+                }
+            d[0] = (uchar)(n ? r / n : 0);
+            d[1] = (uchar)(n ? g / n : 0);
+            d[2] = (uchar)(n ? bl / n : 0);
+            d[3] = (uchar)(all ? n * 255 / all : 0);
+        }
+    for (y = 0; y < h; y++)             /* see-through texels take a drawn neighbour's colour, so the
+                                         * card's filtering does not darken the edges */
+        for (x = 0; x < w; x++) {
+            uchar *d = s->rgba + ((size_t)y * w + x) * 4;
+            int i, j, done = 0;
+            if (d[3])
+                continue;
+            for (j = y - 1; j <= y + 1 && !done; j++)
+                for (i = x - 1; i <= x + 1 && !done; i++) {
+                    const uchar *o = s->rgba + ((size_t)j * w + i) * 4;
+                    if (i >= 0 && j >= 0 && i < w && j < h && o[3]) {
+                        memcpy(d, o, 3);
+                        done = 1;
+                    }
+                }
+        }
+    s->w = w;
+    s->h = h;
+    s->id = ++gls_ids;
+    memset(s->fits, 0, sizeof s->fits);
+    for (s->ncols = x = 0; x < 256; x++)
+        if (s->cnt[x])
+            s->cols[s->ncols++] = (uchar)x;
+    return 1;
+}
+
+/* the light row clut's fit for s's colours (light_fit, kept: worked out once a row) */
+static const float *gls_fit(GlSpr *s, const uchar *clut)
+{
+    ulong sig = 0;
+    int i;
+    GlFit f;
+    for (i = 0; i < 256; i += 17)       /* (a row's entries: a table made again for another palette) */
+        sig = sig * 31 + clut[i];
+    for (i = 0; i < GLS_FITS; i++)
+        if (s->fits[i].clut == clut && s->fits[i].sig == sig)
+            break;
+    if (i == GLS_FITS) {
+        i = GLS_FITS - 1;
+        s->fits[i].clut = clut;
+        s->fits[i].sig = sig;
+        light_fit_of(s->cnt, s->cols, s->ncols, clut, s->fits[i].fit);
+    }
+    f = s->fits[i];                     /* (to the front) */
+    memmove(s->fits + 1, s->fits, (size_t)i * sizeof *s->fits);
+    s->fits[0] = f;
+    return s->fits[0].fit;
+}
+
+/* b's picture for the palette pal (made now if not kept); NULL when there is no room */
+static GlSpr *gls_get(const grs_bitmap *b, ulong pal)
+{
+    static uchar px[GLS_PX];
+    ulong sig = gls_sig(b);
+    unsigned h = (unsigned)(((uintptr_t)b->bits >> 4) * 2654435761u) % GLS_N, i;
+    GlSpr *free_s = NULL;
+    for (i = 0; i < GLS_PROBE; i++) {
+        GlSpr *s = &gls[(h + i) % GLS_N];
+        if (s->rgba && s->bits == b->bits && s->pal == pal && s->sig == sig && s->bw == b->w && s->bh == b->h &&
+            s->type == b->type)
+            return s;
+        if (!free_s && (!s->rgba || port_gl_gen - s->used >= GLS_HOLD))
+            free_s = s;
+    }
+    if (!free_s)
+        return NULL;
+    if (b->type == BMT_RSD8)
+        gr_rsd8_unpack(b->bits, px);
+    else {
+        int y;
+        for (y = 0; y < b->h; y++)
+            memcpy(px + (size_t)y * b->w, b->bits + (size_t)y * b->row, (size_t)b->w);
+    }
+    free(free_s->rgba);
+    free(free_s->sol);
+    free_s->rgba = free_s->sol = NULL;
+    free_s->bits = b->bits;
+    free_s->pal = pal;
+    free_s->sig = sig;
+    free_s->bw = b->w;
+    free_s->bh = b->h;
+    free_s->type = b->type;
+    return gls_make(free_s, b, px) ? free_s : NULL;
+}
+
+int port_gl_sprite(const void *bm, long x0, long y0, long w, long h, const uchar *clut)
+{
+    static unsigned pal_gen = ~0u;
+    static ulong pal;
+    static long least = -1;             /* FREEFALL_GL_SPRITES (testing): 0 off, n: only sprites n or
+                                         * more pixels tall on the canvas */
+    if (least < 0) {
+        const char *e = getenv("FREEFALL_GL_SPRITES");
+        least = e ? atol(e) : 1;
+        if (e && !least)
+            least = 0x7FFFFFFF;
+    }
+    if (h < least || port_water_full == 1)
+        return 0;
+    const grs_bitmap *b = bm;
+    grs_canvas *cv = grd_canvas;
+    long xa, xb, ya, yb, x, y, row = cv->bm.row, w2 = 2 * w, dq, dr;
+    GlSpr *s;
+    if (!port_gl_capturing || !port_s3d_on || cv->gc.fill_type || !clut || !port_gl_obj_canvas(cv->bm.bits) ||
+        port_water_obj_live() || (b->type != BMT_FLAT8 && b->type != BMT_RSD8) || b->w <= 0 || b->h <= 0 ||
+        (long)b->w * b->h > GLS_PX || w <= 0 || h <= 0 || w > 0x7FFF || h > 0x7FFF)
+        return 0;
+    xa = x0 > cv->gc.clip.i.left ? x0 : cv->gc.clip.i.left;
+    xb = x0 + w < cv->gc.clip.i.right ? x0 + w : cv->gc.clip.i.right;
+    ya = y0 > cv->gc.clip.i.top ? y0 : cv->gc.clip.i.top;
+    yb = y0 + h < cv->gc.clip.i.bot ? y0 + h : cv->gc.clip.i.bot;
+    if (xa >= xb || ya >= yb)
+        return 1;                       /* (off the canvas: nothing to draw) */
+    if (pal_gen != port_gl_gen) {       /* (the palette, its colours: once a capture) */
+        pal_gen = port_gl_gen;
+        pal = pal_key();
+        if (pal)
+            mix_ready();
+    }
+    if (!pal || !(s = gls_get(b, pal)))
+        return 0;
+    if (!port_gl_fx(s->rgba, s->w, s->h, (const void *)(uintptr_t)(s->id * 2u + 1u), (float)x0, (float)y0,
+                    (float)(x0 + w), (float)(y0 + h), 0, 1.0f, gls_fit(s, clut)))
+        return 0;
+    s->used = port_gl_gen;
+    dq = 2 * b->w / w2;                 /* (a pixel's step through the bitmap's columns) */
+    dr = 2 * b->w % w2;
+    for (y = ya; y < yb; y++) {         /* the pixels it covers, as the game's scaler would draw them:
+                                         * column (2 (x - x0) + 1) w / 2 w of the bitmap's */
+        const uchar *so = s->sol + (size_t)((2 * (y - y0) + 1) * b->h / (2 * h)) * b->w;
+        uchar *d = cv->bm.bits + y * row;
+        uint16_t *m = port_gl_fxsh + ((d + xa) - port_gl_sh_base);
+        long n = (2 * (xa - x0) + 1) * b->w, q = n / w2, r = n % w2;
+        for (x = xa; x < xb; x++, m++) {
+            if (so[q])
+                *m = (uint16_t)(0x100 | d[x]);
+            q += dq;
+            if ((r += dr) >= w2) {
+                r -= w2;
+                q++;
+            }
+        }
+    }
     return 1;
 }
 

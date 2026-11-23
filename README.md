@@ -42,7 +42,7 @@ Operation Seagull. The distant hills take real per-pixel fog instead of 16 bande
 
 ![Operation Ivanhoe: software renderer on the left, GPU renderer on the right](docs/images/gpu-vs-software-ivanhoe.jpg)
 
-Operation Ivanhoe. The mountains and the far land are full colour, filtered and fogged by distance. Still to fix: the bright seam along the left hillside's edge in the GPU picture.
+Operation Ivanhoe. The mountains and the far land are full colour, filtered and fogged by distance. (This picture is from before a fix: the bright seam along the left hillside's edge, a crack between two rings of the far land, is gone.)
 
 ![Operation Icepick in the rain: software renderer on the left, GPU renderer on the right](docs/images/gpu-vs-software-icepick.jpg)
 
@@ -66,8 +66,10 @@ Snow in Operation Sherwood. Left: the original's dots and short streaks on the s
 | Fog | 16 levels through light tables, a square at a time | Per pixel by real distance, full colour |
 | Rain and snow | Dots and short streaks on the screen | Particles in the world: rain streaks, soft drifting flakes |
 | Explosions and smoke (effects pack) | Through the 256 colours | The pack's own colours and alpha |
+| Trees, bushes and rocks (sprites) | Scaled pixel by pixel through the 256 colours | Full colour, filtered, with mipmaps: no shimmer far away, no palette speckle |
+| Units | Limbs stretched pixel by pixel, flat faces filled on the screen | On the card at the full 3D resolution, the limbs filtered |
 | Explosions and lasers (Special FX) | Sprite animations; lasers as flat bands and dots | Explosions and shot hits made on the card as they happen (fire, smoke, sparks, debris, dust, splashes); lasers as solid beams and HD particles; both light the ground |
-| Status | Complete | **Ground (near and far), fog, weather, textured models, effects, Special FX, the water (reflections, waves, ripples, shallows), and the sky's clouds.** Units and trees (sprites) come next |
+| Status | Complete | **Ground (near and far), fog, weather, textured models, effects, Special FX, the water (reflections, waves, ripples, shallows), the sky's clouds, the trees, bushes and rocks, and the units (their limbs and flat-shaded faces).** |
 
 ### Special FX: dynamic explosions and lasers
 

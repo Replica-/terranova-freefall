@@ -33,7 +33,20 @@
  *    (left over from an older clipper that allocated points), so with the initial 0 it does
  *    nothing.  The plain-line vertices are only {x, y} on the stack.
  */
+#include <stdlib.h>
 #include "3d_b.h"
+
+#ifndef TN_WATCOM_ABI
+#include "gpuland.h"                    /* port/video/gpuland.c: GPU rendering's objects */
+extern int port_s3d_on;                 /* port/video/sharp3d.c: drawing the sharp view */
+/* the 256 colour numbers as a 16 x 16 texture: a flat or shaded polygon's colour is its texel */
+static const uint8_t gl_colours[256] = {
+#define C16(k) k, k + 1, k + 2, k + 3, k + 4, k + 5, k + 6, k + 7, k + 8, k + 9, k + 10, k + 11, k + 12, k + 13, k + 14, k + 15
+    C16(0), C16(16), C16(32), C16(48), C16(64), C16(80), C16(96), C16(112),
+    C16(128), C16(144), C16(160), C16(176), C16(192), C16(208), C16(224), C16(240)
+#undef C16
+};
+#endif
 
 #ifndef TN_LINK_ORIGINAL_DATA
 grs_vertex g3d_poly_vbuf[100];
@@ -137,6 +150,41 @@ long draw_poly_common(long c, int n, g3s_phandle *list)
                 g3d_poly_vbuf[i].i = (ushort)g3d_poly_clipped[i]->i << 8;
         }
     }
+#ifndef TN_WATCOM_ABI
+    /* GPU rendering (port/video/gpuland.c): a flat or shaded (gouraud) polygon of an object (a
+     * unit's skeleton, a vehicle's untextured faces) into the sharp canvas, caught as drawn as
+     * src/3d/tmap.c's textured ones (its colour the texel of gl_colours; shaded: through the
+     * screen's light table by its points' light, as gri_spoly_loop), and its pixels noted as the
+     * objects'.  A flat one through a colour table (the fog's: gri_clut_poly_init) is that colour;
+     * not the translucent or rgb ones, nor a shaded one through a colour table */
+    static int gl_on = -1;              /* FREEFALL_GL_POLYS=0 (testing): the game's alone */
+    if (gl_on < 0)
+        gl_on = !getenv("FREEFALL_GL_POLYS") || atoi(getenv("FREEFALL_GL_POLYS")) != 0;
+    if (gl_on && port_gl_capturing && port_s3d_on && port_gl_obj_canvas(grd_canvas->bm.bits) &&
+        ((g3d_poly_type == G3_POLY && (grd_canvas->gc.fill_type == FILL_NORM || grd_canvas->gc.fill_type == FILL_CLUT)) ||
+         (g3d_poly_type == G3_SPOLY && grd_canvas->gc.fill_type == FILL_NORM))) {
+        PortGlObjVert gv[24];
+        int k = m < 24 ? m : 24, lit = g3d_poly_type == G3_SPOLY;
+        uchar col = grd_canvas->gc.fill_type == FILL_CLUT ? ((const uchar *)grd_canvas->gc.fill_parm)[(uchar)g3d_poly_color]
+                                                           : (uchar)g3d_poly_color;
+        for (i = 0; i < k; i++) {
+            gv[i].sx = g3d_poly_vbuf[i].x / 65536.0f;
+            gv[i].sy = g3d_poly_vbuf[i].y / 65536.0f;
+            gv[i].z = g3d_poly_clipped[i]->z / 65536.0f;
+            gv[i].u = (col & 15) + 0.5f;
+            gv[i].v = (col >> 4) + 0.5f;
+            gv[i].shade = lit ? g3d_poly_vbuf[i].i / 65536.0f : 0;
+        }
+        port_gl_obj(gv, k, gl_colours, 16, 16, 0, lit ? grd_screen->ltab : NULL, gl_colours);
+        port_gl_sh_val = 0x200;
+        port_gl_shadow(1);
+        WATCOM_CALL(grd_canvas_table[g3d_poly_func_index[g3d_poly_type] + g3d_fill_func_ofs],
+                    g3d_poly_color, m, (long)g3d_poly_vlist);
+        port_gl_shadow(0);
+        port_gl_sh_val = 0x100;
+        return 0;
+    }
+#endif
     WATCOM_CALL(grd_canvas_table[g3d_poly_func_index[g3d_poly_type] + g3d_fill_func_ofs],
                 g3d_poly_color, m, (long)g3d_poly_vlist);
     return 0;

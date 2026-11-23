@@ -29,6 +29,12 @@
 #include "3d_b.h"
 #include "3d_c.h"
 
+#ifndef TN_WATCOM_ABI
+#include <stdlib.h>
+#include "gpuland.h"                    /* port/video/gpuland.c: GPU rendering's objects */
+extern int port_s3d_on;                 /* port/video/sharp3d.c: drawing the sharp view */
+#endif
+
 #ifndef TN_LINK_ORIGINAL_DATA
 long skel_cb_a[32];
 long skel_cb_b[32];
@@ -220,6 +226,82 @@ static void draw_bm(grs_bitmap *bm, grs_vertex **vp)
     WATCOM_CALL(grd_canvas_table[55 + 2 * bm->type], (long)bm, 4, (long)vp);
 }
 
+#ifndef TN_WATCOM_ABI
+/* GPU rendering (port/video/gpuland.c): a sprite segment (a unit's limb: its picture stretched
+ * between two joints) drawn by the card too, as an object's textured polygon (src/3d/tmap.c), its
+ * pixels noted as the objects'.  Its colours go through the colour table the canvas has (its light
+ * row, a unit's colours, both: skel_2F7AAC), handed to the card as a light table whose 24 rows are
+ * all that table, kept by its contents (GT_N; one is made again only after GT_HOLD captures
+ * without it: the capture copies a table when it is first used in it) */
+#define GT_N 1024
+#define GT_HOLD 2
+typedef struct {
+    unsigned long sig;
+    unsigned used;
+    uchar *tab;                         /* 24 x 256 */
+} SegTab;
+static SegTab gl_tabs[GT_N];
+
+static const uchar *seg_table(const uchar *cl)
+{
+    unsigned long sig = 2166136261u;
+    unsigned h, i;
+    SegTab *free_t = NULL;
+    for (i = 0; i < 256; i++)
+        sig = (sig ^ cl[i]) * 16777619u;
+    sig |= 1;
+    h = (unsigned)(sig % GT_N);
+    for (i = 0; i < 16; i++) {
+        SegTab *t = &gl_tabs[(h + i) % GT_N];
+        if (t->tab && t->sig == sig && !memcmp(t->tab, cl, 256)) {
+            t->used = port_gl_gen;
+            return t->tab;
+        }
+        if (!free_t && (!t->tab || port_gl_gen - t->used >= GT_HOLD))
+            free_t = t;
+    }
+    if (!free_t)
+        return NULL;
+    if (!free_t->tab && !(free_t->tab = malloc(24 * 256)))
+        return NULL;
+    for (i = 0; i < 24; i++)
+        memcpy(free_t->tab + i * 256, cl, 256);
+    free_t->sig = sig;
+    free_t->used = port_gl_gen;
+    return free_t->tab;
+}
+
+static void draw_seg(grs_bitmap *bm, grs_vertex **vp, fix za, fix zb)
+{
+    long ft = grd_canvas->gc.fill_type;
+    const uchar *lt = NULL;
+    if (port_gl_capturing && port_s3d_on && bm->type == BMT_FLAT8 && bm->w > 0 && bm->h > 0 && bm->w <= 256 &&
+        bm->h <= 256 && (ft == FILL_NORM || (ft == FILL_CLUT && (lt = seg_table((const uchar *)grd_canvas->gc.fill_parm)))) &&
+        port_gl_obj_canvas(grd_canvas->bm.bits)) {
+        PortGlObjVert gv[4];
+        int i;
+        for (i = 0; i < 4; i++) {
+            gv[i].sx = vp[i]->x / 65536.0f;
+            gv[i].sy = vp[i]->y / 65536.0f;
+            gv[i].z = (i < 2 ? za : zb) / 65536.0f;     /* (0, 1 at the first joint, 2, 3 the second) */
+            gv[i].u = vp[i]->u / 65536.0f;
+            gv[i].v = vp[i]->v / 65536.0f;
+            gv[i].shade = 0;
+        }
+        port_gl_obj(gv, 4, bm->bits, bm->w, bm->h, bm->flags & BMF_TRANS, lt, bm);
+        port_gl_sh_val = 0x200;
+        port_gl_shadow(1);
+        draw_bm(bm, vp);
+        port_gl_shadow(0);
+        port_gl_sh_val = 0x100;
+        return;
+    }
+    draw_bm(bm, vp);
+}
+#else
+#define draw_seg(bm, vp, za, zb) draw_bm(bm, vp)
+#endif
+
 void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
                  g3s_point *pa, g3s_point *pb)
 {
@@ -345,16 +427,16 @@ void skel_2F6C50(SkSeg *s, g3s_vector *a, g3s_vector *b, g3s_vector *up,
                                           (ulong)g3d_light_tab);
     }
     if (parm == 0)
-        draw_bm(bm, vp);
+        draw_seg(bm, vp, pa->z, pb->z);
     else if (grd_canvas->gc.fill_type == 0) {
         set_fill(FILL_CLUT);
         grd_canvas->gc.fill_parm = parm;
-        draw_bm(bm, vp);
+        draw_seg(bm, vp, pa->z, pb->z);
     } else {
         long save = grd_canvas->gc.fill_parm;
 
         grd_canvas->gc.fill_parm = (long)skel_2F7AAC((uchar *)parm, (uchar *)save);
-        draw_bm(bm, vp);
+        draw_seg(bm, vp, pa->z, pb->z);
         grd_canvas->gc.fill_parm = save;
     }
     set_fill(old_ft);

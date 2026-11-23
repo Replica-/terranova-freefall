@@ -446,6 +446,10 @@ void port_fx_death(long slot, void *anim, long cls, long type, long ref, fix w, 
 /* ... drawobj_29BE78: that picture (bits) drawn at (x0, y0) w x h, see-through by its alpha,
  * through clut (NULL none); 0 when bits is not it */
 int port_fx_blit(const uchar *bits, long x0, long y0, long w, long h, const uchar *clut);
+/* ... GPU rendering: the game's own sprite b (a tree, a bush, a rock, the objects pack's picture,
+ * an effect's frame) at (x0, y0) w x h through clut, drawn by the card in full colour; 0 when the
+ * card does not take it (the game draws it) */
+int port_gl_sprite(const void *b, long x0, long y0, long w, long h, const uchar *clut);
 int port_water_obj_live(void);          /* rndsky.c: an object caught for its water reflection */
 /* "Objects pack" (port/mods/effects.c): in the sharp view, the pack's picture for the frame ref (a
  * tree, a bush, a rock) as a frame in hdr; 0 when the pack has none */

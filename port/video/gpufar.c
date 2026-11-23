@@ -132,6 +132,7 @@ static void far_square(long gx, long gy, long s, long r)
  * cuts them at its edges, so nothing is tested here a picture.  A square with a blast's texture
  * (it comes and goes) is listed and drawn each picture as before. */
 #define FAR_BLASTS 4096
+#define FAR_SKIRT 48.0f                 /* the skirts' depth a square of the step (height units) */
 static struct {
     struct {
         long cx, cy, band0, band_end, band[6][3], bv, storm, ntex;
@@ -180,7 +181,7 @@ static int far_kept(void)
     memset(fk.lused, 0, sizeof fk.lused);
     for (k = ff_cam.band0; k < ff_cam.band_end && k < 6; k++) {    /* (the squares at most) */
         long s = ff_cam.band[k].step < 1 ? 1 : ff_cam.band[k].step, w = 2 * ff_cam.band[k].b / s + 3;
-        most += (size_t)w * w * 6;
+        most += (size_t)w * w * (6 + 4 * 6);   /* (its two triangles, its skirts') */
     }
     if (!most || !(o = port_gl_far_mesh(most)))
         return 0;
@@ -217,18 +218,39 @@ static int far_kept(void)
                 lv = far_ring_haze(r);
                 fk.tused[t] = 1;
                 fk.lused[lv] = 1;
-                for (j = 0; j < 6; j++) {
-                    long q = fan[j], col = gx + cor[q][0] * s, row = gy + cor[q][1] * s;
-                    const uchar *c = far_cell(col, row);
-                    PortGlFarVert *p = &o[n++];
-                    p->a[0] = (float)(col - fs.cx);
-                    p->a[1] = (float)(row - fs.cy);
-                    p->a[2] = (float)((short)*(ushort *)(c + 1) >> 4);
-                    p->a[3] = fs.storm ? 15.5f : (float)(15 - ((*(ushort *)c >> 6) & 0xE)) + 0.5f;
-                    p->b[0] = (float)(cor[q][0] * 64 * s);
-                    p->b[1] = (float)(cor[q][1] * 64 * s);
-                    p->b[2] = (float)t;
-                    p->b[3] = (float)lv;
+                {
+                    PortGlFarVert cv[4];        /* its corners */
+                    for (j = 0; j < 4; j++) {
+                        long col = gx + cor[j][0] * s, row = gy + cor[j][1] * s;
+                        const uchar *c = far_cell(col, row);
+                        PortGlFarVert *p = &cv[j];
+                        p->a[0] = (float)(col - fs.cx);
+                        p->a[1] = (float)(row - fs.cy);
+                        p->a[2] = (float)((short)*(ushort *)(c + 1) >> 4);
+                        p->a[3] = fs.storm ? 15.5f : (float)(15 - ((*(ushort *)c >> 6) & 0xE)) + 0.5f;
+                        p->b[0] = (float)(cor[j][0] * 64 * s);
+                        p->b[1] = (float)(cor[j][1] * 64 * s);
+                        p->b[2] = (float)t;
+                        p->b[3] = (float)lv;
+                    }
+                    for (j = 0; j < 6; j++)
+                        o[n++] = cv[fan[j]];
+                    /* a skirt down from each edge (FAR_SKIRT x its size): where a ring of finer
+                     * squares meets a coarser one, the finer edge's corners at the map's heights
+                     * and the coarser square's straight edge leave a crack on a ridge, the haze
+                     * showing through as a bright line (Ivanhoe's hillside); under an edge is the
+                     * land's inside, so the skirt shows only through such a crack */
+                    for (j = 0; j < 4; j++) {
+                        PortGlFarVert t0 = cv[j], t1 = cv[(j + 1) & 3], b0 = t0, b1 = t1;
+                        b0.a[2] -= FAR_SKIRT * s;
+                        b1.a[2] -= FAR_SKIRT * s;
+                        o[n++] = t0;
+                        o[n++] = t1;
+                        o[n++] = b1;
+                        o[n++] = t0;
+                        o[n++] = b1;
+                        o[n++] = b0;
+                    }
                 }
             }
     }

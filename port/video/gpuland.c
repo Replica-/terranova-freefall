@@ -39,6 +39,7 @@ void port_log(const char *fmt, ...);
 
 int port_gl;
 int port_gl_capturing;
+unsigned port_gl_gen;                   /* captures begun */
 uint16_t *port_gl_sh;
 uint16_t port_gl_sh_val = 0x100;
 uint16_t *port_gl_shc;
@@ -46,6 +47,11 @@ uint16_t *port_gl_fxsh;
 static uint16_t *fxsh_buf;              /* the effects' shadow (port_gl_fx's callers), as sh_buf */
 static size_t fxsh_n;
 static int fx_used;                     /* (cleared on its first use in a drawing) */
+/* ... the part of it the drawing's effects and sprites cover (their rows, as places in it: i0 ..
+ * i1 - 1), and the part not cleared since an earlier drawing's (d0 .. d1 - 1): a frame's sprites,
+ * thousands of trees, lie in a band of the canvas's rows; clearing and reading all of it was more
+ * than drawing them */
+static size_t fx_i0, fx_i1, fx_d0, fx_d1;
 static volatile int fx_ready;           /* the card draws the effects: their callers may leave them out */
 volatile int port_gl_ok;                /* the card has drawn the ground: the game's may be plain (weather.c) */
 const uint8_t *port_gl_sh_base;
@@ -64,7 +70,8 @@ static size_t sh_n;
 #define OPOOL (4 << 20)                 /* ... their texels a picture, at most */
 #define FX_MAX 160                      /* effects pack pictures kept on the card (the last used) */
 #define FX_DIM 256                      /* ... at most this wide and high (a bigger one stays the game's) */
-#define FXS_MAX 768                     /* effects in one picture */
+#define FX_LEVELS 9                     /* ... with mipmaps (256 .. 1: a far tree does not shimmer) */
+#define FXS_MAX 4096                    /* effects (and the game's sprites) in one picture */
 #define SFX_MAX (1 << 20)               /* "Special FX" vertices in one picture, at most */
 
 /* an effects pack picture where the game placed it (port_gl_fx) */
@@ -227,6 +234,8 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
         free(fxsh_buf);
         fxsh_buf = malloc(n * sizeof *fxsh_buf);
         fxsh_n = fxsh_buf ? n : 0;
+        fx_d0 = 0;
+        fx_d1 = fxsh_n;
     }
     c->opool_used = 0;
     c->fog = 0;
@@ -242,6 +251,7 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     last_tex = last_lt = -1;
     cur = c;
     port_gl_capturing = 1;
+    port_gl_gen++;
     port_gl_shc = sh_buf;
     port_gl_fxsh = NULL;                /* (port_gl_fx gives it, cleared, on the drawing's first effect) */
 }
@@ -413,8 +423,21 @@ int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, flo
     if (!c || !fx_ready || !rgba || !fxsh_buf || w <= 0 || h <= 0 || w > FX_DIM || h > FX_DIM || c->nfx == FXS_MAX)
         return 0;
     if (!fx_used) {
-        memset(fxsh_buf, 0, (size_t)c->W * c->H * sizeof *fxsh_buf);
+        if (fx_d1 > fx_d0)
+            memset(fxsh_buf + fx_d0, 0, (fx_d1 - fx_d0) * sizeof *fxsh_buf);
+        fx_d0 = fx_d1 = 0;
+        fx_i0 = (size_t)c->W * c->H;
+        fx_i1 = 0;
         fx_used = 1;
+    }
+    {                                   /* (its rows, on the canvas) */
+        int r0 = y0 < 0 ? 0 : y0 >= c->H ? c->H : (int)y0, r1 = y1 < 0 ? 0 : y1 >= c->H ? c->H : (int)y1 + 1;
+        if (r1 > c->H)
+            r1 = c->H;
+        if ((size_t)r0 * c->W < fx_i0)
+            fx_i0 = (size_t)r0 * c->W;
+        if ((size_t)r1 * c->W > fx_i1)
+            fx_i1 = (size_t)r1 * c->W;
     }
     port_gl_fxsh = fxsh_buf;
     f = &c->fx[c->nfx++];
@@ -671,12 +694,18 @@ void port_gl_end(void)
         size_t i, n = (size_t)c->W * c->H;
         const uint8_t *cv = c->canvas;
         uint16_t *mk = c->mask;
-        for (i = 0; i < n; i++)         /* (branchless: the compiler makes it SSE2) */
+        size_t i0 = fx_used && fx_i1 > fx_i0 ? fx_i0 : n, i1 = fx_used && fx_i1 > fx_i0 ? fx_i1 : n;
+        for (i = 0; i < i0; i++)        /* (branchless: the compiler makes it SSE2) */
             mk[i] = (uint16_t)(((uint8_t)sh_buf[i] == cv[i] ? sh_buf[i] & 0x300 : 0) | cv[i]);
-        if (fx_used)                    /* an effect over it: nothing drawn there since (4) */
-            for (i = 0; i < n; i++)
-                if ((fxsh_buf[i] & 0x100) && (uint8_t)fxsh_buf[i] == c->canvas[i])
-                    c->mask[i] |= 0x400;
+        for (; i < i1; i++)             /* ... and an effect or sprite over it, nothing drawn there since (4) */
+            mk[i] = (uint16_t)(((uint8_t)sh_buf[i] == cv[i] ? sh_buf[i] & 0x300 : 0) | cv[i] |
+                               ((fxsh_buf[i] & 0x1FF) == (0x100 | cv[i]) ? 0x400 : 0));
+        for (; i < n; i++)
+            mk[i] = (uint16_t)(((uint8_t)sh_buf[i] == cv[i] ? sh_buf[i] & 0x300 : 0) | cv[i]);
+        if (fx_used) {                  /* (to be cleared by the next drawing's first) */
+            fx_d0 = fx_i0;
+            fx_d1 = fx_i1;
+        }
     }
     if (c->refl_r1 > c->refl_r0) {      /* the water's reflections: not drawn over since */
         size_t i = (size_t)c->refl_r0 * c->W, e = (size_t)c->refl_r1 * c->W;
@@ -1259,11 +1288,15 @@ static int setup(SDL_Renderer *r)
             SDL_ReleaseGPUShader(dev, fvs);
         if (ffs)
             SDL_ReleaseGPUShader(dev, ffs);
-        fx_pics = make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
-                           FX_DIM, FX_DIM, FX_MAX, 1);
+        fx_pics = make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                           SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, FX_DIM, FX_DIM, FX_MAX,
+                           FX_LEVELS);
         SDL_zero(lsi);
         lsi.min_filter = lsi.mag_filter = SDL_GPU_FILTER_LINEAR;
-        lsi.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+        lsi.mipmap_mode = SDL_GPU_SAMPLERMIPMAPMODE_LINEAR;     /* (the effects' mipmaps, a little
+                                                                 * sharper than the average) */
+        lsi.max_lod = 16;
+        lsi.mip_lod_bias = -0.5f;
         lsi.address_mode_u = lsi.address_mode_v = lsi.address_mode_w = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
         linclamp = SDL_CreateGPUSampler(dev, &lsi);
         memset(fx_key, 0, sizeof fx_key);
@@ -1639,14 +1672,14 @@ static void weather_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const floa
 /* the effects (port_gl_fx): each picture's slot on the card, uploading the ones it lacks (the
  * slot used longest ago makes room; not one this picture uses: then the effect is left out) */
 static int fx_slot[FXS_MAX];
-static int fx_new[FXS_MAX], fx_nnew;
+static int fx_new[FXS_MAX], fx_nnew, fx_lost;    /* (fx_lost: left out, no slot) */
 
 static Uint32 fx_prepare(const Capture *c)
 {
     Uint32 bytes = 0;
     int i, k;
     fx_clock++;
-    fx_nnew = 0;
+    fx_nnew = fx_lost = 0;
     for (i = 0; i < c->nfx; i++) {
         const FxSprite *f = &c->fx[i];
         int best = -1;
@@ -1661,12 +1694,14 @@ static Uint32 fx_prepare(const Capture *c)
             if (k >= 0) {
                 fx_key[k] = f->key;
                 fx_new[fx_nnew++] = i;
-                bytes += (Uint32)f->w * f->h * 4;
+                bytes += FX_DIM * FX_DIM * 4;
             }
         }
         fx_slot[i] = k;
         if (k >= 0)
             fx_age[k] = fx_clock;
+        else
+            fx_lost++;
     }
     return bytes + (Uint32)c->nfx * 6 * 64;
 }
@@ -1676,10 +1711,12 @@ static void fx_fill(const Capture *c, uint8_t *m)
 {
     int i, j;
     float *v;
-    for (i = 0; i < fx_nnew; i++) {
+    for (i = 0; i < fx_nnew; i++) {      /* (each in its whole slot: see-through beyond it) */
         const FxSprite *f = &c->fx[fx_new[i]];
-        memcpy(m, f->rgba, (size_t)f->w * f->h * 4);
-        m += (size_t)f->w * f->h * 4;
+        memset(m, 0, (size_t)FX_DIM * FX_DIM * 4);
+        for (j = 0; j < f->h; j++)
+            memcpy(m + (size_t)j * FX_DIM * 4, f->rgba + (size_t)j * f->w * 4, (size_t)f->w * 4);
+        m += (size_t)FX_DIM * FX_DIM * 4;
     }
     v = (float *)m;
     for (i = 0; i < c->nfx; i++) {
@@ -1712,17 +1749,16 @@ static void fx_upload(const Capture *c, SDL_GPUCopyPass *cp, Uint32 off)
 {
     int i;
     for (i = 0; i < fx_nnew; i++) {
-        const FxSprite *f = &c->fx[fx_new[i]];
-        SDL_GPUTextureTransferInfo src = { tbuf, off, (Uint32)f->w, (Uint32)f->h };
+        SDL_GPUTextureTransferInfo src = { tbuf, off, FX_DIM, FX_DIM };
         SDL_GPUTextureRegion dst;
         SDL_zero(dst);
         dst.texture = fx_pics;
         dst.layer = (Uint32)fx_slot[fx_new[i]];
-        dst.w = (Uint32)f->w;
-        dst.h = (Uint32)f->h;
+        dst.w = FX_DIM;
+        dst.h = FX_DIM;
         dst.d = 1;
         SDL_UploadToGPUTexture(cp, &src, &dst, false);
-        off += (Uint32)f->w * f->h * 4;
+        off += FX_DIM * FX_DIM * 4;
     }
     if (c->nfx) {
         SDL_GPUTransferBufferLocation src = { tbuf, off };
@@ -2239,6 +2275,8 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         memcpy(sky_glow, c->glow, sizeof sky_glow);
     }
     SDL_EndGPUCopyPass(cp);
+    if (fx_nnew && fx_pics)             /* the effects' new pictures: their mipmaps */
+        SDL_GenerateMipmapsForGPUTexture(cmd, fx_pics);
 
     SDL_zero(cti);
     cti.texture = color;
@@ -2421,10 +2459,10 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         if ((now & ~told) && c->nv) {
             told |= now;
             port_log("GPU rendering: picture %dx%d, ground %lu triangles, %d textures; objects %lu triangles, "
-                     "%d textures; effects %d (%d new); %d light tables, %lu dropped; fog %s (%.0f to %.0f squares, "
+                     "%d textures; effects %d (%d new, %d left out); %d light tables, %lu dropped; fog %s (%.0f to %.0f squares, "
                      "colour %d = %06X)\n",
                      c->GW, c->GH, (unsigned long)(c->nv / 3), c->ntex, (unsigned long)(c->onv / 3), c->notex, c->nfx,
-                     fx_nnew, c->nlt, c->dropped, c->fog ? "on" : "off", c->fog_start, c->fog_end, c->fog_colour,
+                     fx_nnew, fx_lost, c->nlt, c->dropped, c->fog ? "on" : "off", c->fog_start, c->fog_end, c->fog_colour,
                      (unsigned)(pal[c->fog_colour & 0xFF] & 0xFFFFFF));
         }
     }
