@@ -2,6 +2,7 @@
 
 ## 1.0.0
 
+- **Special FX** draws all of the game's particles on the graphics card now, not only the shots': smoke, dust, sparks and debris clouds become soft round particles of the game's sizes and colours (the processor drew them as hard-edged discs in the 256 colours), and the groups drawn as lines become thin lines. The heat shimmer stays the game's.
 - **True colour** went missing from one picture in four now and then: the sky, the haze and the far land came out in the game's 256-colour fog for that frame. The sharp view keeps four pictures and True colour only knew three.
 - **Special FX** explosions, smoke and ruins look the same however the frames fall: an explosion's pattern came from the moment and the slot it was first seen in, and a ruin started burning from then rather than from its explosion.
 - The **screens' static after a hit** changes once a game frame, the same on every run (it was drawn again at each refresh of the screen).

@@ -429,14 +429,18 @@ int port_sfx_beam(fix ax, fix ay, fix az, fix bx, fix by, fix bz, int c);
 /* ... sfx.c, the game's logic: a shot (sfx_28D730) from (x, y, z) to (nx, ny, nz), its colour and
  * its kind; the particle group h made (sfx_28D368) is a shot's when shot (port_sfx_shot_ptc set
  * while a shot makes its particles), and the sharp view draws such a group's particles in high
- * definition while Special FX is on (port_sfx_ptc_hd; drawobj.c sets port_sfx_dots around it and
- * particle.c hands each particle to port_sfx_dot).  They only note: nothing of the game's changes */
+ * definition while Special FX is on, and so does every other group (smoke, dust, sparks, debris
+ * clouds) as soft particles of the game's sizes and colours (port_sfx_ptc_hd: 1 a shot's, 2 any
+ * other, 0 the game's; drawobj.c sets port_sfx_dots to it around the group, and particle.c hands
+ * each particle to port_sfx_dot: px its size across in the view's pixels, 0 a shot's dot; each
+ * line of a group of pairs to port_sfx_line).  They only note: nothing of the game's changes */
 void port_sfx_shot(fix x, fix y, fix z, fix nx, fix ny, fix nz, int color, int kind);
 extern int port_sfx_shot_ptc;
 void port_sfx_ptc(long h, int shot);
 int port_sfx_ptc_hd(long h);
 extern int port_sfx_dots;
-int port_sfx_dot(long x, long y, fix w, int c, fix cx, fix cy, fix sx, fix sy);
+int port_sfx_dot(long x, long y, fix w, int c, long px, fix cx, fix cy, fix sx, fix sy);
+int port_sfx_line(long x0, long y0, fix w0, long x1, long y1, fix w1, int c, fix cx, fix cy, fix sx, fix sy);
 /* ... sfx.c: the effect object slot (its animation anim) was made for the death of an object of
  * class cls (-1: not a death), the entity ent; class 0: its type, model ref and width w, broken 1
  * a plant that broke (its broken picture stays) or 2 whose broken picture went (ref that picture);

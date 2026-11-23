@@ -183,7 +183,7 @@ typedef struct {
     float a[4], b[4], c[4];
 } PortGlSfxVert;
 enum { SFX_K_GLOW, SFX_K_FIRE, SFX_K_SMOKE, SFX_K_SPARK, SFX_K_RING, SFX_K_BEAM, SFX_K_CHUNK, SFX_K_HALO, SFX_K_FLARE,
-       SFX_K_DOT, SFX_K_SOLID };
+       SFX_K_DOT, SFX_K_SOLID, SFX_K_PUFF };
 #define PORT_GL_LIGHTS 8                /* lights on the ground in a picture */
 #define PORT_GL_SCORCH 16               /* burnt patches on the ground in a picture */
 

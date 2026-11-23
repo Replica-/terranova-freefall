@@ -170,6 +170,15 @@ float4 look(PSInput i)
         float3 rgb = lerp(i.col.rgb, float3(1.0, 0.9, 0.75), core * 0.15) * (core + glow * 0.5);
         return float4(rgb, core * i.col.a);
     }
+    if (kind == 11) {                   /* puff: a particle of the game's smoke, dust or sparks, soft
+                                         * and round, a little uneven, in its colour and opacity */
+        if (r >= 1.0)
+            discard;
+        float d = 1.0 - smoothstep(0.3, 1.0, r);
+        d *= 0.8 + 0.4 * vnoise(q * 2.3 + seed * 3.7);
+        a = saturate(d) * i.col.a;
+        return float4(i.col.rgb * a, a);
+    }
     if (kind == 10) {                   /* solid: a band, opaque across, its edges smoothed (q.x across) */
         s = 1.0 - smoothstep(0.6, 1.0, abs(q.x));
         return float4(i.col.rgb * s, s * i.col.a);

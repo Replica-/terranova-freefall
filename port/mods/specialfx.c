@@ -965,29 +965,80 @@ static void beam_make(const Beam *e, float s)
     light(e->b, 1.0f, e->glow[0], e->glow[1], e->glow[2], 1.0f * keep);
 }
 
-/* ------------------------------------------------------------------ the shots' particles */
-/* a shot's particles, as the game draws them this frame (particle.c, in the sharp view): each a
- * dot of its colour at its place in view space, drawn by the card (port_sfx_emit) */
-#define DOTS 4096
-static float dots[DOTS][4];             /* view x, y, z, the colour (a translucency table's | 0x100) */
+/* ------------------------------------------------------------------ the particles */
+/* the particle groups' particles, as the game draws them this frame (particle.c, in the sharp
+ * view): each at its place in view space, drawn by the card (port_sfx_emit): a shot's a dot of its
+ * colour, any other group's (smoke, dust, sparks, debris clouds) a soft particle the size the game
+ * gives it; and the lines of the groups drawn as pairs */
+#define DOTS 32768
+static float dots[DOTS][5];             /* view x, y, z, the colour (a translucency table's | 0x100),
+                                         * its size across (view units; 0: a shot's dot) */
 static int ndots;
-int port_sfx_dots;                      /* drawobj.c: the group being drawn is a shot's */
+#define LINES 4096
+static float lines[LINES][7];           /* view x, y, z of both ends, the colour (the palette's) */
+static int nlines;
+int port_sfx_dots;                      /* drawobj.c: the group being drawn (port_sfx_ptc_hd) */
+
+/* the canvas point (x, y), w = 1 / its depth (fix), in view space by the projection's middle
+ * (cx, cy, fix) and scale (sx, sy) */
+static void canvas_view(float *v, long x, long y, fix w, fix cx, fix cy, fix sx, fix sy)
+{
+    float z = 65536.0f / w;
+    v[0] = ((x + 0.5f) - cx / 65536.0f) / sx * z;
+    v[1] = ((y + 0.5f) - cy / 65536.0f) / sy * z;
+    v[2] = z;
+}
 
 /* particle.c particle_2A59DC: a particle at (x, y) on the canvas, w = 1 / its depth (fix), of
- * colour c (a palette colour, or a translucency table | 0x100), the projection's middle (cx, cy,
- * fix) and scale (sx, sy): 1 when it is made here */
-int port_sfx_dot(long x, long y, fix w, int c, fix cx, fix cy, fix sx, fix sy)
+ * colour c (a palette colour, or a translucency table | 0x100), px pixels across (0: a shot's
+ * dot), the projection's middle (cx, cy, fix) and scale (sx, sy): 1 when it is made here */
+int port_sfx_dot(long x, long y, fix w, int c, long px, fix cx, fix cy, fix sx, fix sy)
 {
-    float z;
     if (!port_sfx_dots || !port_sfx_active() || ndots == DOTS || w <= 0 || !sx || !sy)
         return 0;
-    z = 65536.0f / w;
-    dots[ndots][0] = ((x + 0.5f) - cx / 65536.0f) / sx * z;
-    dots[ndots][1] = ((y + 0.5f) - cy / 65536.0f) / sy * z;
-    dots[ndots][2] = z;
+    canvas_view(dots[ndots], x, y, w, cx, cy, sx, sy);
     dots[ndots][3] = (float)(c & 0x1FF);
+    dots[ndots][4] = px > 0 ? px / (float)sx * dots[ndots][2] : 0;
     ndots++;
     return 1;
+}
+
+/* particle.c particle_2A5BF4: a line of a group of pairs from (x0, y0) to (x1, y1) on the canvas
+ * (w0, w1: 1 / their depths, fix) of the palette's colour c: 1 when it is made here */
+int port_sfx_line(long x0, long y0, fix w0, long x1, long y1, fix w1, int c, fix cx, fix cy, fix sx, fix sy)
+{
+    if (port_sfx_dots != 2 || !port_sfx_active() || nlines == LINES || w0 <= 0 || w1 <= 0 || !sx || !sy)
+        return 0;
+    canvas_view(lines[nlines], x0, y0, w0, cx, cy, sx, sy);
+    canvas_view(lines[nlines] + 3, x1, y1, w1, cx, cy, sx, sy);
+    lines[nlines][6] = (float)(c & 0xFF);
+    nlines++;
+    return 1;
+}
+
+/* a particle's colour c (a translucency table's | 0x100: its own colour and opacity; else the
+ * palette's, opaque) into col, its opacity into *op */
+static void ptc_rgb(int c, float col[3], float *op)
+{
+    *op = 1;
+    if (!(c & 0x100) || !port_sky_trans_rgb(c & 0xFF, col, op)) {
+        long r, g, b;
+        port_fx_rgb(c & 0xFF, &r, &g, &b);
+        col[0] = r / 255.0f;
+        col[1] = g / 255.0f;
+        col[2] = b / 255.0f;
+    }
+}
+
+/* the fog's share at depth z in view space (0..1) */
+static float fog_depth(float z)
+{
+    float t;
+    if (!fog_on)
+        return 0;
+    t = (z - fog_s) / (fog_e - fog_s);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return t * t * (2 - t);
 }
 
 /* the frame's dots: each a glow of its colour (a translucency table's own colour, brightened; a
@@ -997,19 +1048,21 @@ static void dots_make(void)
 {
     int i, k;
     for (i = 0; i < ndots; i++) {
-        float col[4], t = 0, px = port_gl_px(dots[i][2]), op = 1;
+        float col[4], t = fog_depth(dots[i][2]), px = port_gl_px(dots[i][2]), op = 1;
         int c = (int)dots[i][3];
-        if (!(c & 0x100) || !port_sky_trans_rgb(c & 0xFF, col, &op)) {
-            long r, g, b;
-            port_fx_rgb(c & 0xFF, &r, &g, &b);
-            col[0] = r / 255.0f;
-            col[1] = g / 255.0f;
-            col[2] = b / 255.0f;
-        }
-        if (fog_on) {
-            t = (dots[i][2] - fog_s) / (fog_e - fog_s);
-            t = t < 0 ? 0 : t > 1 ? 1 : t;
-            t = t * t * (2 - t);
+        ptc_rgb(c, col, &op);
+        if (dots[i][4] > 0) {
+            /* a group's particle (smoke, dust, sparks): a soft round puff the game's size across
+             * (at least a pixel and a half, so the far ones don't flicker), of its colour and
+             * opacity, into the fog by its depth */
+            float s = dots[i][4] * 0.5f;
+            if (s < px * 0.75f)
+                s = px * 0.75f;
+            for (k = 0; k < 3; k++)
+                col[k] = col[k] * (1 - t) + fog_rgb[k] * t;
+            col[3] = op * (1 - t * 0.6f);
+            quad(dots[i], s, (float)(i % 13) * 0.48f, SFX_K_PUFF, (float)(i % 97), 0, col, 0.3f);
+            continue;
         }
         for (k = 0; k < 3; k++) {
             float v = col[k] * 1.15f + 0.02f;
@@ -1019,6 +1072,15 @@ static void dots_make(void)
         quad(dots[i], px * 2.2f + 0.004f, 0, SFX_K_DOT, (float)(i % 97), 0, col, 0.0f);
     }
     ndots = 0;
+    for (i = 0; i < nlines; i++) {      /* the groups' lines: thin and solid, of their colour */
+        float col[4], op, t = fog_depth((lines[i][2] + lines[i][5]) * 0.5f);
+        ptc_rgb((int)lines[i][6], col, &op);
+        for (k = 0; k < 3; k++)
+            col[k] = col[k] * (1 - t) + fog_rgb[k] * t;
+        col[3] = 1;
+        streak(lines[i], lines[i] + 3, 0.0001f, 1.0f, 3.0f, SFX_K_SOLID, (float)(i % 97), 0, col);
+    }
+    nlines = 0;
 }
 
 /* ------------------------------------------------------------------ the shots (sfx.c) */
@@ -1092,9 +1154,12 @@ void port_sfx_ptc(long h, int shot)
         ptc_shot[h] = (unsigned char)(shot != 0);
 }
 
+/* drawobj.c: how the sharp view's group h is drawn: 1 a shot's dots, 2 soft particles, 0 the game's */
 int port_sfx_ptc_hd(long h)
 {
-    return h >= 0 && h < PTC_HANDLES && ptc_shot[h] && port_sfx_active();
+    if (h < 0 || h >= PTC_HANDLES || !port_sfx_active())
+        return 0;
+    return ptc_shot[h] ? 1 : 2;
 }
 
 /* gpufar.c port_gl_far, the game's thread, the main view caught and drawn: the view (M: the matrix
@@ -1108,6 +1173,7 @@ void port_sfx_emit(const float m[9], const float mz[3], float vx, float vy, int 
     if (!port_sfx_active()) {
         nbeams = 0;
         ndots = 0;
+        nlines = 0;
         return;
     }
     if (now < last_now - 0.5f) {        /* the clock went back: a mission started again */

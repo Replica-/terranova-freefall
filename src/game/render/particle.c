@@ -627,13 +627,37 @@ void particle_2A59DC(long type, Particle *p, long x, long y, fix w)
 {
     long size = w * 50;
 #ifndef TN_WATCOM_ABI
-    /* a shot's particle: "Special FX" draws it in high definition (specialfx.c): its colour a
-     * translucency table's (| 0x100), or the palette's for kind 7 (down its ramp as it ages) */
+    /* "Special FX" (specialfx.c) draws the particle on the card instead: a shot's as a dot in high
+     * definition (port_sfx_dots 1), any other group's as a soft particle the size the game would
+     * draw it (2: a pixel of the game's view, or its disc).  Its colour a translucency table's
+     * (| 0x100), or the palette's: kind 7 down its ramp as it ages, the kinds drawn as plain
+     * pixels 0xFE / 0xFF.  The shimmering discs (11: the air bent) stay the game's */
     if (port_sfx_dots) {
-        long k = type == 2 ? p->kind : type;
-        long c = k == 1 || k == 6 ? ptc_motion[ptc_cur_group].color :
-                 k == 7 ? p->color + ((p->kind * p->life) >> 8) : p->color;   /* (7: its ramp by its age) */
-        if (port_sfx_dot(x, y, w, (int)(k == 7 ? c & 0xFF : (c & 0xFF) | 0x100), ptc_cx, ptc_cy, ptc_sx, ptc_sy))
+        long k = type == 2 ? p->kind : type, c, px = port_s3d_kx;
+        fix sz = 0;
+        if (k == 1 || k == 6)
+            c = (ptc_motion[ptc_cur_group].color & 0xFF) | 0x100;
+        else if (k == 7)
+            c = (p->color + ((p->kind * p->life) >> 8)) & 0xFF;
+        else if (k == 0 || k == 5 || (k >= 8 && k <= 10))
+            c = (p->color & 0xFF) | 0x100;
+        else if (k == 11 || k == 2)
+            c = -1;                     /* (2: the game's loops on it, see the file header) */
+        else
+            c = 0xFE + (w & 1);
+        if (k == 0 || k == 1)           /* the disc's size, as below (rndsky_2A6AF8) */
+            sz = w > 0xA3D ? size : 0;
+        else if (k == 8)
+            sz = w > 0x1999 ? w * 20 : 0;
+        else if (k == 9)
+            sz = w > 0x4000 ? w << 3 : 0;
+        else if (k == 10)
+            sz = w > 0x10000 ? w * 2 : 0;
+        if (sz + 0x8000 >= 0x10000) {
+            long r = (sz + 0x8000) / 0x8000;
+            px = (r > 0x40 ? 0x40 : r) * port_s3d_kx;
+        }
+        if (c >= 0 && port_sfx_dot(x, y, w, (int)c, port_sfx_dots == 1 ? 0 : px, ptc_cx, ptc_cy, ptc_sx, ptc_sy))
             return;
     }
 #endif
@@ -695,6 +719,14 @@ void particle_2A5BB4(long type, Particle *p, long n)
 
 void particle_2A5BF4(long type, Particle *p, long x0, long y0, fix w0, long x1, long y1, fix w1)
 {
+#ifndef TN_WATCOM_ABI
+    if (port_sfx_dots == 2) {           /* "Special FX": the line on the card (its colour as below) */
+        long k = type == 2 ? p->kind : type;
+        long c = k == 0 ? p->color : k == 1 ? ptc_motion[ptc_cur_group].color : 0xFE + (w0 != w1);
+        if (k != 2 && port_sfx_line(x0, y0, w0, x1, y1, w1, (int)(c & 0xFF), ptc_cx, ptc_cy, ptc_sx, ptc_sy))
+            return;
+    }
+#endif
     for (;;) {
         if ((ulong)type == 0) {
             grd_canvas->gc.fcolor = p->color;

@@ -1524,8 +1524,8 @@ void drawobj_29DF38(GameEntity *e)
     if (D32(r, 0xA) == -1)
         return;
 #ifndef TN_WATCOM_ABI
-    /* a shot's: "Special FX" draws its particles in high definition (specialfx.c port_sfx_dot) */
-    port_sfx_dots = port_s3d_on && port_sfx_ptc_hd(D32(r, 0xA));
+    /* "Special FX" draws its particles on the card (specialfx.c port_sfx_dot): 1 a shot's, 2 any other */
+    port_sfx_dots = port_s3d_on ? port_sfx_ptc_hd(D32(r, 0xA)) : 0;
 #endif
     mt[0] = m[2];
     mt[1] = m[0];
