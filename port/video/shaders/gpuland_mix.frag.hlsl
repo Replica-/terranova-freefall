@@ -108,20 +108,46 @@ cbuffer Map : register(b0, space3) {
 
 float grade1(float v);
 
-/* the waves' slope (south, east) at map point a (squares), pixels of px squares (as
- * gpuland.frag.hlsl's) */
+float hash2(int2 i)
+{
+    uint n = uint(i.x) * 1973u + uint(i.y) * 9277u + 0x68e31da4u;
+    n = (n << 13u) ^ n;
+    n = n * (n * n * 15731u + 789221u) + 1376312589u;
+    return float(n & 0x7fffffffu) / float(0x7fffffff);
+}
+
+/* smooth noise's slope at p (cells), its cells' values repeating every n cells (n whole) */
+float2 noise_slope(float2 p, int n)
+{
+    float2 i = floor(p), f = p - i;
+    float2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    int2 c = int2(i) % n;
+    c += select(c < 0, n, 0);
+    int2 c1 = (c + 1) % n;
+    float a = hash2(c), b = hash2(int2(c1.x, c.y)), e = hash2(int2(c.x, c1.y)), d = hash2(c1);
+    return du * (float2(b - a, e - a) + (a - b - e + d) * u.yx);
+}
+
+/* the waves' slope (south, east) at map point a (squares, the map's repeating every 256), pixels
+ * of px squares, as gpuland.frag.hlsl's: smooth noise of cells a square down to a sixteenth, each
+ * twice over drifting two ways, the ones finer than a few pixels left out (not a few sines: those
+ * lined up into stripes and rings across the lake) */
 float2 water_slope(float2 a, float t, float px)
 {
-    static const float3 W[6] = {
-        float3(180, 70, 0.05), float3(-95, 160, 0.05), float3(230, -130, 0.04),
-        float3(40, -300, 0.035), float3(-350, -90, 0.03), float3(500, 260, 0.025) };
+    static const float3 O[5] = {        /* cells a square, steepness, drift (squares a second) */
+        float3(1, 0.060, 0.40), float3(2, 0.080, 0.30), float3(4, 0.065, 0.22), float3(8, 0.050, 0.15),
+        float3(16, 0.035, 0.10) };
     float2 s = 0;
-    for (int k = 0; k < 6; k++) {
-        float2 K = W[k].xy * (6.2831853 / 256.0);
-        float kl = length(K);
-        float fade = saturate(6.2831853 / kl / (px * 6.0) - 1.0);
-        float ph = dot(K, a) - sqrt(9.8 * kl) * 0.35 * t;
-        s += K / kl * (W[k].z * cos(ph) * fade);
+    for (int k = 0; k < 5; k++) {
+        float f = O[k].x;
+        float fade = saturate(1.0 / f / (px * 3.0) - 1.0);
+        if (fade <= 0.0)
+            break;
+        int n = (int)(256.0 * f);
+        float2 d0 = float2(0.8, 0.6) * (O[k].z * t), d1 = float2(-0.5, 0.87) * (O[k].z * t);
+        float2 g = noise_slope((a + d0) * f, n) + noise_slope((a + d1) * f + 17.0, n);
+        s += g * (0.5 * O[k].y * fade);
     }
     return s;
 }
