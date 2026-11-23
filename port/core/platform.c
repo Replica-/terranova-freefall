@@ -1902,15 +1902,6 @@ static uint32_t hl_static_pal[256];     /* the palette they are for */
 static int hl_static_ok;
 static uint8_t *hl_scr;                 /* the screens (for the static), ckp.pix's size: pixels of the console */
 static const uint8_t *hl_scr_of;        /* ... of this picture */
-static uint32_t hl_rnd = 0x2545F491u;
-
-static uint32_t hl_rand(void)
-{
-    hl_rnd ^= hl_rnd << 13;
-    hl_rnd ^= hl_rnd >> 17;
-    hl_rnd ^= hl_rnd << 5;
-    return hl_rnd;
-}
 
 /* the static's colours in the palette shown: the nearest to a pale blue and a dark navy (the
  * game's palette, so the infrared and the palette's flashes work on them too) */
@@ -2131,6 +2122,7 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
     int cw = ckp.pw, s = ckp.s, y, same, part_ok, xh0 = f ? ck.xh0 : 0, TW = cw * s;
     static uint8_t ckp_rowchg[2048], ckp_dirty[2048];   /* the screen's rows changed, the rows made */
     double hit = 0;
+    unsigned long hit_t = 0;
     unsigned fs = f ? f->serial : 0;
     SDL_FRect r = { 0, 0, (float)tw, (float)th };
 
@@ -2140,6 +2132,7 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
         port_helmet_state hs;
         port_helmet_get(&hs);
         hit = hs.hit;
+        hit_t = hs.t;
         if (hit > 0) {
             hl_make_static();
             hl_make_screens(cw * s, h * s, s);
@@ -2209,7 +2202,9 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
             c.xh0 = xh0;
             c.paused = port_game_paused();
             c.hit = hit;
-            c.seed = hl_rand();
+            /* its pattern by the game's time, not drawn again at each refresh: the same pictures
+             * on every run (lockstep, tools/baseline.py), a new pattern each game frame */
+            c.seed = hl_hash((uint32_t)hit_t, 0x7F4A7C15u, 0x2545F491u);
             port_parallel_display(ckp_rows, &c, (h + 15) / 16);
         }
         if (cp) {

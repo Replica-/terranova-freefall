@@ -117,6 +117,7 @@ static void lights(port_helmet_state *o)
 {
     double t;
     o->hit = 0;
+    o->t = game_time;
     t = (double)(long)(game_time - hit_t) / 1000;
     if (hit_set && port_helmet_motion && t >= 0 && t < 0.35)
         o->hit = hit_k * (1 - t / 0.35);

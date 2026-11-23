@@ -56,7 +56,7 @@ ulong port_tc_pal[256];
 #define HALO_N 1024
 #define HALO_D2 0.64f                   /* the halo's reach (radians squared) */
 
-/* the pictures' planes, one for each of the view's three pictures: while one is drawn, what
+/* the pictures' planes, one for each of the view's pictures (PORT_S3D_FRAMES): while one is drawn, what
  * each pixel is (kind << 24 | fog << 16 | colour before the fog << 8 | the colour drawn; the sky
  * kinds: smoke discs << 16 | their table << 8 instead, rndsky.c tc_smoke_note); after
  * the pass its full colour (0xFE000000 | RGB) or 0 (the game's colour).  From the system, not
@@ -110,7 +110,7 @@ static ulong mix(ulong a, ulong b, long f)    /* a to b, f 0..256 */
     return rb | g;
 }
 
-/* the main view's picture high (W x H, picture idx of three) is about to be drawn */
+/* the main view's picture high (W x H, picture idx of PORT_S3D_FRAMES) is about to be drawn */
 void port_tc_begin(int idx, uchar *high, int W, int H)
 {
     size_t n = (size_t)W * H;
@@ -118,7 +118,7 @@ void port_tc_begin(int idx, uchar *high, int W, int H)
     port_tc_on = 0;
     cur = NULL;
     glow_on = 0;
-    if (!port_tc_mode() || game_35ADE0 == 2 || idx < 0 || idx > 2 || W <= 0 || W > TC_COLS || H <= 0 || H > TC_ROWS)
+    if (!port_tc_mode() || game_35ADE0 == 2 || idx < 0 || idx >= PORT_S3D_FRAMES || W <= 0 || W > TC_COLS || H <= 0 || H > TC_ROWS)
         return;
     if (plane_n[idx] < n) {
         plane_free(plane[idx], plane_n[idx] * sizeof(ulong));

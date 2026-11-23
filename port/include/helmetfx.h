@@ -15,6 +15,8 @@ typedef struct {
     double yaw, pitch;                  /* degrees: + moves the helmet right, down on the screen */
     double ex, ey;                      /* the eye's offset in the helmet (m): + right, up */
     double hit;                         /* the screens' static after a hit, 0 .. 1 */
+    unsigned long t;                    /* the game's time it is for (the static's pattern: one a
+                                         * game frame, the same on every run) */
 } port_helmet_state;
 void port_helmet_get(port_helmet_state *out);
 extern volatile int port_helmet_sway;   /* display: "Helmet motion" with a cockpit pack's picture

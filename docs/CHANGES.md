@@ -2,6 +2,10 @@
 
 ## 1.0.0
 
+- **True colour** went missing from one picture in four now and then: the sky, the haze and the far land came out in the game's 256-colour fog for that frame. The sharp view keeps four pictures and True colour only knew three.
+- **Special FX** explosions, smoke and ruins look the same however the frames fall: an explosion's pattern came from the moment and the slot it was first seen in, and a ruin started burning from then rather than from its explosion.
+- The **screens' static after a hit** changes once a game frame, the same on every run (it was drawn again at each refresh of the screen).
+- **GPU rendering**: the water's shallows no longer drop out for a frame each time they change (the picture that brought new ones drew without them), and the card's picture takes the colours the screen has now, as the rest of the display does: a hit's flash or a fade that came after the picture was first drawn left it in the old colours.
 - A **crash in the goggles** with the drone's view in the main view is fixed (owner; P144 in BUGS.txt).
 - The **target's box, label and brackets** sit on the target with Dynamic helmet too (owner): they were drawn about ten rows too low, so a small far target was on the box's upper edge. The **drone's brackets** are on the drone in widescreen (they sat up and left of it). P143 in BUGS.txt.
 - **Flying the drone** (Ctrl and the movement keys): at 60 frames a second it turned 2.4 times too fast, because the game turns an aircraft once a frame; it now turns as at the game's 25. And it turns while a forward or back key is held, and a strafe key with a forward or back key flies it diagonally: the game used only one of two held keys (owner; a 1996 bug, G47 in BUGS.txt).

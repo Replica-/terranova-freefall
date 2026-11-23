@@ -747,8 +747,8 @@ static void ruin_make(const Ruin *r, float t)
     }
 }
 
-/* a destroyed building at (x, y), size wide, from now */
-static void ruin_start(float x, float y, float size, unsigned seed)
+/* a destroyed building at (x, y), size wide, from t0 (s, now_s: its explosion's start) */
+static void ruin_start(float x, float y, float size, unsigned seed, float t0)
 {
     int i, k = -1;
     for (i = 0; i < RUINS; i++)         /* one already there (another blast of the same): that one */
@@ -768,7 +768,7 @@ static void ruin_start(float x, float y, float size, unsigned seed)
     ruins[k].y = y;
     ruins[k].h = map_2949C4((fix)(x * 65536), (fix)(y * 65536)) / 65536.0f;   /* on the ground there */
     ruins[k].size = size < 0.4f ? 0.4f : size > 2.5f ? 2.5f : size;
-    ruins[k].t0 = now_s();
+    ruins[k].t0 = t0;
     ruins[k].seed = seed;
     ruins[k].burn = 40 + 20 * rnd(seed, 77);
     port_log("Special FX: a building destroyed (%.2f squares wide, at %.1f, %.1f)\n", ruins[k].size, x, y);
@@ -859,9 +859,14 @@ int port_sfx_sprite(void *anim, long slot, long ref, fix scale, fix x, fix y, fi
     if (into < 0 || into > 10)
         into = 0;
     b->t0 = now - into;
-    b->seed = (unsigned)slot * 2654435761u ^ (unsigned)tn_ticks * 40503u ^ (unsigned)k;
+    /* its seed by what it is (the game's slot, its kind and picture, its place in 16ths of a
+     * square), not by when or in which entry it was first seen here: that depends on when the
+     * card's effects were ready (fx_ready, the display thread), and the same explosion came out
+     * differently from run to run (lockstep, tools/baseline.py) */
+    b->seed = (unsigned)slot * 2654435761u ^ (unsigned)kind * 0x9E3779B1u ^ (unsigned)id * 40503u ^
+              (unsigned)(x >> 12) * 0x85EBCA6Bu ^ (unsigned)(y >> 12) * 0xC2B2AE35u;
     if (kind < BK_ENERGY && port_fx_dead_inst(slot, anim))     /* a building: it burns on */
-        ruin_start(b->x, b->y, b->size, b->seed ^ 0x2545F491u);
+        ruin_start(b->x, b->y, b->size, b->seed ^ 0x2545F491u, b->t0);
     {
         static int told;                /* (the first of each kind, in tnfree.log) */
         if (!(told & 1 << kind)) {
@@ -1068,7 +1073,7 @@ void port_sfx_shot(fix x, fix y, fix z, fix nx, fix ny, fix nz, int color, int k
     memcpy(b->rgb, e.glow, sizeof b->rgb);
     b->has_rgb = 1;
     if (test == BK_N)                   /* (testing: a building destroyed) */
-        ruin_start(b->x, b->y, 1.0f, b->seed ^ 0x777u);
+        ruin_start(b->x, b->y, 1.0f, b->seed ^ 0x777u, b->t0);
     if (test >= 0 && test <= BK_LAST) { /* (testing) */
         Boom *t = &booms[(k + 1) % BOOMS];
         memcpy(t, b, sizeof *t);

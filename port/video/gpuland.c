@@ -889,6 +889,7 @@ static Uint32 tbuf_size;
 static SDL_Texture *shown;
 static int tw, th;
 static unsigned drawn_serial;
+static uint32_t drawn_pal;              /* ... and the palette it was drawn with (its hash) */
 static int filter = 1;
 static SDL_GPURenderState *mix;         /* the ground put into the picture (port_gl_state) */
 static SDL_GPUShader *mix_sh;
@@ -1839,9 +1840,16 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     }
     if (!targets(c->GW, c->GH))
         return NULL;
-    if (c->serial == drawn_serial)
-        return shown;
-    drawn_serial = c->serial;
+    {
+        /* drawn again when the palette changed since (the display follows the game's later
+         * colours: a hit's flash, the fade at the end): the picture had the colours of whenever the
+         * display first came to it, which went by the threads' timing (tools/baseline.py) */
+        uint32_t pk = fnv(2166136261u, pal, 256 * sizeof *pal);
+        if (c->serial == drawn_serial && pk == drawn_pal)
+            return shown;
+        drawn_serial = c->serial;
+        drawn_pal = pk;
+    }
 
     port_hd_frame();                    /* "Ground pack" (hdground.c): each texture's layer, if any */
     for (i = 0; i < c->ntex; i++) {
@@ -1910,7 +1918,9 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         wg_u[18] = fmodf(c->wg[14], 256.0f);
         wg_u[19] = fmodf(c->wg[16], 3600.0f);
         wg_u[43] = c->wg[17];           /* the ripples */
-        wg_u[52] = c->ws_on && c->ws_gen == ws_tex_gen ? 1.0f : 0.0f;  /* the shallows, the viewer (x, y) */
+        /* the shallows (a new field is sent below, before the drawing: not left out of the picture
+         * that brings it, which flickered and went by which pictures the display drew), the viewer (x, y) */
+        wg_u[52] = c->ws_on && c->ws ? 1.0f : 0.0f;
         wg_u[53] = c->wg[14];
         wg_u[54] = c->wg[15];
         wg_u[55] = (float)c->nrings;    /* the rings */
