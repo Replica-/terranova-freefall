@@ -120,9 +120,8 @@ extern long water_src_off;         /* 0x44CE38 */
  * (the port's divide-error handler then gives the original handler's result) */
 static long idiv64(long long n, long d)
 {
-    long q, hi = (long)(n >> 32);
-    __asm__ volatile("idivl %3" : "=a"(q), "+d"(hi) : "0"((long)n), "rm"(d) : "cc");
-    return q;
+    long long tn_divdi3(long long n, long long d);     /* (idiv64.c: the handler's result, no exception) */
+    return (long)tn_divdi3(n, d);
 }
 
 #define CEIL16(v) ((long)((ulong)(v) + 0xFFFF) >> 16)

@@ -10,7 +10,9 @@ so the same build and settings give the same pictures, pixel for pixel, on every
 graphics card's renderer and the GPU ground, which SDL's offscreen driver has none of.  The player
 stands where the mission starts and turns: a picture at frame 100 (ahead), 250 (half a turn
 later, behind) and 400 (a quarter turn more).  --user is the settings (tnfree.ini) and mods to
-draw with; its Show FPS should be off (the meter changes from run to run).
+draw with; its Show FPS should be off (the meter changes from run to run).  GPU rendering and
+Special FX are on unless its tnfree.ini says screen_renderer=software / screen_specialfx=off (the
+software renderer's baseline needs screen_renderer=software).
 
 Writes to --out: mNN_fFFFFF.png for every shot, results.json (per mission: its name, the frames,
 the time a frame unthrottled, the weather, the exit) and, unless --no-bench, the built-in

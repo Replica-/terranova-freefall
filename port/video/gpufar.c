@@ -23,11 +23,16 @@ extern ushort port_poly_have[PF_W][PF_W], port_poly_gen;   /* terrstrp.c: square
 int port_hz_water(uchar *c);                                /* haze.c */
 int port_fog_gpu(float *start, float *end, int *colour);    /* fog.c */
 extern unsigned long tn_ticks;                              /* the game's 250 Hz clock */
+extern uchar sky_water[0x100];                              /* rndsky.c: the water colours */
+extern uchar game_41DE34;                                   /* the planet's kind (g1_c.h) */
 
 #define NEAR_Z 0.05f
 #define SIDE 1.15f                      /* x / z and y / z past the view's edge still kept */
 static const float hmax = 512.0f;      /* a square's height around its middle's, at most (map units;
                                          * the quick test's room: generous) */
+#define BLK 8                           /* a block of 8 x 8 steps is tested first, as a whole: the
+                                         * squares behind or beside the view (half the rings) skip
+                                         * their own tests */
 
 static uchar *far_cell(long x, long y)
 {
@@ -45,19 +50,210 @@ static long far_haze(long d, long bv)
     return v > 15 ? 15 : v < 0 ? 0 : v;
 }
 
+/* the drawing's values (port_gl_far) */
+static struct {
+    float M[9], mz[3], vx, vy, rz, rx;
+    long cx, cy, bv, haze_r[512];
+    int storm, gpu_fog;
+} fs;
+
+/* the haze level of ring r (once a drawing) */
+static long far_ring_haze(long r)
+{
+    if (r >= 0 && r < 512) {            /* (about the square's distance; once a ring) */
+        if (fs.haze_r[r] < 0)
+            fs.haze_r[r] = far_haze(r * 1414 / 1000, fs.bv);
+        return fs.haze_r[r];
+    }
+    return far_haze(r * 1414 / 1000, fs.bv);
+}
+
+/* the square (gx, gy), s squares a side, on ring r: to the card when the view sees it */
+static void far_square(long gx, long gy, long s, long r)
+{
+    static const long cor[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    const float *M = fs.M, *mz = fs.mz;
+    PortGlVert v[4];
+    uchar *cell = far_cell(gx, gy), *tex;
+    const uchar *lt;
+    int out_l = 0, out_r = 0, out_t = 0, out_b = 0, behind = 0, j;
+    long lv, t;
+    {   /* the square's middle at its height, with room for its size: off the view (behind, or
+         * well past a side), before its corners are worked out */
+        float ex = gx + s * 0.5f - fs.vx, ey = gy + s * 0.5f - fs.vy;
+        float h = (float)((short)*(ushort *)(cell + 1) >> 4);
+        float zc = ey * M[6] + ex * M[8] + h * M[7] + mz[2];
+        float xc = ey * M[0] + ex * M[2] + h * M[1] + mz[0];
+        if (zc + fs.rz < NEAR_Z || xc - fs.rx > SIDE * (zc + fs.rz) || xc + fs.rx < -SIDE * (zc + fs.rz))
+            return;
+    }
+    if (s == 1 && PF_IN(gx, gy) && port_poly_have[gy + PF_M][gx + PF_M] == port_poly_gen)
+        return;                         /* the near ground's polygons are there */
+    if (port_hz_water(cell))
+        return;                         /* the game's water */
+    for (j = 0; j < 4; j++) {
+        long col = gx + cor[j][0] * s, row = gy + cor[j][1] * s;
+        uchar *c = far_cell(col, row);
+        float ex = col - fs.vx, ey = row - fs.vy, h = (float)((short)*(ushort *)(c + 1) >> 4);
+        float x = ey * M[0] + ex * M[2] + h * M[1] + mz[0];
+        float y = ey * M[3] + ex * M[5] + h * M[4] + mz[1];
+        float z = ey * M[6] + ex * M[8] + h * M[7] + mz[2];
+        v[j].x = x;
+        v[j].y = y;
+        v[j].z = z;
+        v[j].u = (float)(cor[j][0] * 64 * s);
+        v[j].v = (float)(cor[j][1] * 64 * s);
+        v[j].shade = fs.storm ? 15.5f : (float)(15 - ((*(ushort *)c >> 6) & 0xE)) + 0.5f;
+        behind += z < NEAR_Z;
+        out_l += x < -SIDE * z;
+        out_r += x > SIDE * z;
+        out_t += y < -SIDE * z;
+        out_b += y > SIDE * z;
+    }
+    if (behind || out_l == 4 || out_r == 4 || out_t == 4 || out_b == 4)
+        return;
+    t = *cell & 0x7F;
+    tex = s == 1 && (t & 0x40) ? BlastFindTmap(t & 0x3F) : planet_tex[t & 0x3F];
+    if (!tex)
+        return;
+    lv = far_ring_haze(r);
+    lt = port_s3d_haze_ltab ? port_s3d_haze_ltab + lv * 0x1800 : grd_screen->ltab;
+    if (port_fog_on && !fs.gpu_fog) {
+        long f = (port_fog_at(((gx << 16) + (s << 15)) - ff_view.x, ((gy << 16) + (s << 15)) - ff_view.y) + 0x80) >> 8;
+        lt = port_fog_ltab((int)lv, lt, (int)f);
+    }
+    port_gl_poly(v, 4, tex, 0, lt);
+}
+
+/* The column bands kept on the card (gpuland.h port_gl_far_mesh): their squares all round in map
+ * space around the viewer's square, made again when the viewer moves to another square or what
+ * they are made of changes (the bands, the haze, the textures, the light tables, the storm), and
+ * every 120 pictures (the blasts change the map).  The card turns them by each picture's view and
+ * cuts them at its edges, so nothing is tested here a picture.  A square with a blast's texture
+ * (it comes and goes) is listed and drawn each picture as before. */
+#define FAR_BLASTS 4096
+static struct {
+    struct {
+        long cx, cy, band0, band_end, band[6][3], bv, storm, ntex;
+        const void *tex0, *haze, *ltab, *map;
+    } key;
+    unsigned gen;
+    unsigned long age;                  /* pictures since it was made */
+    uchar tused[64], lused[16];
+    long blast[FAR_BLASTS][2];
+    int nblast;
+} fk;
+
+static int far_kept(void)
+{
+    static const long cor[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    PortGlFarVert *o;
+    size_t n = 0, most = 0;
+    long k;
+    {
+        typeof(fk.key) key;             /* (cleared whole: compared with its padding) */
+        memset(&key, 0, sizeof key);
+        key.cx = fs.cx;
+        key.cy = fs.cy;
+        key.band0 = ff_cam.band0;
+        key.band_end = ff_cam.band_end;
+        for (k = ff_cam.band0; k < ff_cam.band_end && k < 6; k++) {
+            key.band[k][0] = ff_cam.band[k].a;
+            key.band[k][1] = ff_cam.band[k].b;
+            key.band[k][2] = ff_cam.band[k].step;
+        }
+        key.bv = fs.bv;
+        key.storm = fs.storm;
+        key.ntex = planet_tex_count;
+        key.tex0 = planet_tex[0];
+        key.haze = port_s3d_haze_ltab;
+        key.ltab = grd_screen->ltab;
+        key.map = GMAP;
+        if (fk.gen && !memcmp(&key, &fk.key, sizeof key) && ++fk.age < 120)
+            return 1;
+        fk.key = key;
+    }
+    fk.gen = 0;
+    fk.age = 0;
+    fk.nblast = 0;
+    memset(fk.tused, 0, sizeof fk.tused);
+    memset(fk.lused, 0, sizeof fk.lused);
+    for (k = ff_cam.band0; k < ff_cam.band_end && k < 6; k++) {    /* (the squares at most) */
+        long s = ff_cam.band[k].step < 1 ? 1 : ff_cam.band[k].step, w = 2 * ff_cam.band[k].b / s + 3;
+        most += (size_t)w * w * 6;
+    }
+    if (!most || !(o = port_gl_far_mesh(most)))
+        return 0;
+    for (k = ff_cam.band0; k < ff_cam.band_end && k < 6; k++) {
+        long a = ff_cam.band[k].a, b = ff_cam.band[k].b, s = ff_cam.band[k].step, gx, gy, x0, y0;
+        if (s < 1)
+            s = 1;
+        if (b <= a)
+            continue;
+        x0 = (fs.cx - b) & ~(s - 1);
+        y0 = (fs.cy - b) & ~(s - 1);
+        for (gy = y0; gy <= fs.cy + b; gy += s)
+            for (gx = x0; gx <= fs.cx + b; gx += s) {
+                long dx = gx + s / 2 - fs.cx, dy = gy + s / 2 - fs.cy, t, lv, j;
+                long r = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+                static const int fan[6] = { 0, 1, 2, 0, 2, 3 };
+                uchar *cell;
+                if (r < a || r >= b)
+                    continue;
+                cell = far_cell(gx, gy);
+                if (port_hz_water(cell))
+                    continue;           /* the game's water */
+                t = *cell & 0x7F;
+                if (s == 1 && (t & 0x40)) { /* a blast's texture: each picture (far_square) */
+                    if (fk.nblast < FAR_BLASTS) {
+                        fk.blast[fk.nblast][0] = gx;
+                        fk.blast[fk.nblast++][1] = gy;
+                    }
+                    continue;
+                }
+                t &= 0x3F;
+                if (t >= planet_tex_count || !planet_tex[t])
+                    continue;
+                lv = far_ring_haze(r);
+                fk.tused[t] = 1;
+                fk.lused[lv] = 1;
+                for (j = 0; j < 6; j++) {
+                    long q = fan[j], col = gx + cor[q][0] * s, row = gy + cor[q][1] * s;
+                    const uchar *c = far_cell(col, row);
+                    PortGlFarVert *p = &o[n++];
+                    p->a[0] = (float)(col - fs.cx);
+                    p->a[1] = (float)(row - fs.cy);
+                    p->a[2] = (float)((short)*(ushort *)(c + 1) >> 4);
+                    p->a[3] = fs.storm ? 15.5f : (float)(15 - ((*(ushort *)c >> 6) & 0xE)) + 0.5f;
+                    p->b[0] = (float)(cor[q][0] * 64 * s);
+                    p->b[1] = (float)(cor[q][1] * 64 * s);
+                    p->b[2] = (float)t;
+                    p->b[3] = (float)lv;
+                }
+            }
+    }
+    fk.gen = port_gl_far_publish(n);
+    return fk.gen != 0;
+}
+
 void port_gl_far(void)
 {
     const fix *m = ff_view.m;
-    float M[9], mz[3], vx = ff_view.x / 65536.0f, vy = ff_view.y / 65536.0f;
-    long cx = ff_view.x >> 16, cy = ff_view.y >> 16, bv = *(long *)&ff_cam.g_20[0], k, i;
-    int storm = game_35CADC >= 0x10, fog_c = 0, gpu_fog;
+    float *M = fs.M, *mz = fs.mz, vx, vy;
+    long cx = ff_view.x >> 16, cy = ff_view.y >> 16, k, i;
+    int fog_c = 0, gpu_fog, kept;
     float fog_s = 0, fog_e = 1;
-    static long haze_r[512];
 
     if (!port_gl)
         return;
+    fs.vx = vx = ff_view.x / 65536.0f;
+    fs.vy = vy = ff_view.y / 65536.0f;
+    fs.cx = cx;
+    fs.cy = cy;
+    fs.bv = *(long *)&ff_cam.g_20[0];
+    fs.storm = game_35CADC >= 0x10;
     for (i = 0; i < 512; i++)
-        haze_r[i] = -1;
+        fs.haze_r[i] = -1;
     for (i = 0; i < 9; i++)
         M[i] = m[i] / 65536.0f;
     for (i = 0; i < 3; i++)
@@ -65,8 +261,42 @@ void port_gl_far(void)
     if (port_fog_on)
         port_fog_view(&ff_cam);
     /* the view and the fog, for the card to fog each pixel by its distance on the map */
-    gpu_fog = port_fog_gpu(&fog_s, &fog_e, &fog_c);
+    gpu_fog = fs.gpu_fog = port_fog_gpu(&fog_s, &fog_e, &fog_c);
     port_gl_view(M, mz, gpu_fog, fog_s, fog_e, fog_c);
+    if (game_41DE34 && !grd_canvas->gc.fill_type) {
+        /* the planets whose water the game draws as land (ffpipe.c: no sky, no reflection): the
+         * card draws it as water.  Water is the ground kinds of terrain_bitmask, where the units
+         * wade (helmet.c helm_263410): a texture of one such kind is water all over, a shore's
+         * (its kind by the point, physglue.c physics_2D637C) where its texels have the water
+         * textures' colours.  It reflects the sky as the game's water reflection does (rndsky.c) */
+        static const uint8_t *wtex[0x40];
+        static uint8_t wstate[0x40];
+        static PortGlSky sky;
+        uint32_t bits[8] = { 0 };
+        int t, n = 0;
+        for (t = 0; t < planet_tex_count && t < 0x40; t++) {
+            int w;
+            if (game_41DA28[t >> 3] & (1 << (t & 7)))
+                w = (terrain_bitmask >> (game_41DD58[t] & 31)) & 1 ? 1 : 0;
+            else if (terrain_kindtab[t][1] > 4)
+                w = terrain_bitmask & 1 ? 1 : 0;
+            else {
+                int lo = (terrain_bitmask >> (terrain_kindtab[t][0] & 0xF)) & 1;
+                int hi = (terrain_bitmask >> (terrain_kindtab[t][0] >> 4)) & 1;
+                w = lo && hi ? 1 : lo || hi ? 2 : 0;
+            }
+            if (!w || !planet_tex[t])
+                continue;
+            if (w == 1)
+                for (i = 0; i < 64 * 64; i++)
+                    bits[planet_tex[t][i] >> 5] |= 1u << (planet_tex[t][i] & 31);
+            wtex[n] = planet_tex[t];
+            wstate[n++] = (uint8_t)w;
+        }
+        if (n && port_water_sky(&sky))
+            port_gl_water(bits, wtex, wstate, n, &sky, vx, vy, tn_ticks / 250.0f);
+    }
+    port_sfx_emit(M, mz, vx, vy, gpu_fog, fog_s, fog_e, fog_c);  /* "Special FX" (specialfx.c) */
     if (!grd_canvas->gc.fill_type && (game_35CADA == 0 || game_35CADA == 1)) {
         /* the weather (weather.c: rain 0, snow 1; not in the infrared, as the game's drops): its
          * drop colour, how many drops the views have against the usual, its drift across the
@@ -84,15 +314,20 @@ void port_gl_far(void)
     if (grd_canvas->gc.fill_type)       /* the infrared: the game's */
         return;
 
+    /* the column bands kept on the card while they can be: their light tables the haze levels'
+     * alone (no fog of the processor's per square) */
+    kept = !(port_fog_on && !gpu_fog) && far_kept();
     /* k = band0 - 1: the rings nearer than the column bands, square by square where the near
      * ground has no polygons (the caster draws those: the polygons' cone leaves squares out) */
     for (k = ff_cam.band0 - 1; k < ff_cam.band_end && k < 6; k++) {
-        long a, b, s, gx, gy, x0, y0;
+        long a, b, s, gx, gy, x0, y0, bx, by;
         if (k < ff_cam.band0) {
             a = 1;
             b = ff_cam.band0 < 6 ? ff_cam.band[ff_cam.band0].a : 0;
             s = 1;
         } else {
+            if (kept)
+                break;
             a = ff_cam.band[k].a;
             b = ff_cam.band[k].b;
             s = ff_cam.band[k].step;
@@ -103,71 +338,49 @@ void port_gl_far(void)
             continue;
         x0 = (cx - b) & ~(s - 1);
         y0 = (cy - b) & ~(s - 1);
-        for (gy = y0; gy <= cy + b; gy += s)
-            for (gx = x0; gx <= cx + b; gx += s) {
-                long dx = gx + s / 2 - cx, dy = gy + s / 2 - cy;
-                long r = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
-                static const long cor[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
-                PortGlVert v[4];
-                uchar *cell = far_cell(gx, gy), *tex;
-                const uchar *lt;
-                int out_l = 0, out_r = 0, out_t = 0, out_b = 0, behind = 0, j;
-                long lv, t;
-                if (r < a || r >= b)
+        fs.rz = s * (fabsf(M[6]) + fabsf(M[8])) + hmax * fabsf(M[7]);   /* a square's room (far_square) */
+        fs.rx = s * (fabsf(M[0]) + fabsf(M[2])) + hmax * fabsf(M[1]);
+        for (by = y0; by <= cy + b; by += BLK * s)
+            for (bx = x0; bx <= cx + b; bx += BLK * s) {
+                long bw = BLK * s, ax0 = bx + s / 2 - cx, ax1 = bx + bw - s + s / 2 - cx, ay0 = by + s / 2 - cy,
+                     ay1 = by + bw - s + s / 2 - cy, nx, ny, fx, fy;
+                /* its squares' rings (their middles' distance across, as below): none in a..b - 1 */
+                nx = ax0 > 0 ? ax0 : ax1 < 0 ? -ax1 : 0;
+                ny = ay0 > 0 ? ay0 : ay1 < 0 ? -ay1 : 0;
+                fx = -ax0 > ax1 ? -ax0 : ax1;
+                fy = -ay0 > ay1 ? -ay0 : ay1;
+                if ((nx > ny ? nx : ny) >= b || (fx > fy ? fx : fy) < a)
                     continue;
-                {   /* the square's middle at its height, with room for its size: off the view
-                     * (behind, or well past a side), before its corners are worked out */
-                    float ex = gx + s * 0.5f - vx, ey = gy + s * 0.5f - vy;
-                    float h = (float)((short)*(ushort *)(cell + 1) >> 4);
-                    float zc = ey * M[6] + ex * M[8] + h * M[7] + mz[2];
-                    float xc = ey * M[0] + ex * M[2] + h * M[1] + mz[0];
-                    float rz = s * (fabsf(M[6]) + fabsf(M[8])) + hmax * fabsf(M[7]);
-                    float rx = s * (fabsf(M[0]) + fabsf(M[2])) + hmax * fabsf(M[1]);
+                {   /* the block's middle at height 0, with room for its size, every height and hmax */
+                    float ex = bx + bw * 0.5f - vx, ey = by + bw * 0.5f - vy;
+                    float zc = ey * M[6] + ex * M[8] + mz[2], xc = ey * M[0] + ex * M[2] + mz[0];
+                    float rz = bw * (fabsf(M[6]) + fabsf(M[8])) + 2560.0f * fabsf(M[7]);
+                    float rx = bw * (fabsf(M[0]) + fabsf(M[2])) + 2560.0f * fabsf(M[1]);
                     if (zc + rz < NEAR_Z || xc - rx > SIDE * (zc + rz) || xc + rx < -SIDE * (zc + rz))
                         continue;
                 }
-                if (s == 1 && PF_IN(gx, gy) && port_poly_have[gy + PF_M][gx + PF_M] == port_poly_gen)
-                    continue;           /* the near ground's polygons are there */
-                if (port_hz_water(cell))
-                    continue;           /* the game's water */
-                for (j = 0; j < 4; j++) {
-                    long col = gx + cor[j][0] * s, row = gy + cor[j][1] * s;
-                    uchar *c = far_cell(col, row);
-                    float ex = col - vx, ey = row - vy, h = (float)((short)*(ushort *)(c + 1) >> 4);
-                    float x = ey * M[0] + ex * M[2] + h * M[1] + mz[0];
-                    float y = ey * M[3] + ex * M[5] + h * M[4] + mz[1];
-                    float z = ey * M[6] + ex * M[8] + h * M[7] + mz[2];
-                    v[j].x = x;
-                    v[j].y = y;
-                    v[j].z = z;
-                    v[j].u = (float)(cor[j][0] * 64 * s);
-                    v[j].v = (float)(cor[j][1] * 64 * s);
-                    v[j].shade = storm ? 15.5f : (float)(15 - ((*(ushort *)c >> 6) & 0xE)) + 0.5f;
-                    behind += z < NEAR_Z;
-                    out_l += x < -SIDE * z;
-                    out_r += x > SIDE * z;
-                    out_t += y < -SIDE * z;
-                    out_b += y > SIDE * z;
-                }
-                if (behind || out_l == 4 || out_r == 4 || out_t == 4 || out_b == 4)
-                    continue;
-                t = *cell & 0x7F;
-                tex = s == 1 && (t & 0x40) ? BlastFindTmap(t & 0x3F) : planet_tex[t & 0x3F];
-                if (!tex)
-                    continue;
-                if (r >= 0 && r < 512) {    /* (about the square's distance; once a ring) */
-                    if (haze_r[r] < 0)
-                        haze_r[r] = far_haze(r * 1414 / 1000, bv);
-                    lv = haze_r[r];
-                } else
-                    lv = far_haze(r * 1414 / 1000, bv);
-                lt = port_s3d_haze_ltab ? port_s3d_haze_ltab + lv * 0x1800 : grd_screen->ltab;
-                if (port_fog_on && !gpu_fog) {
-                    long f = (port_fog_at(((gx << 16) + (s << 15)) - ff_view.x,
-                                          ((gy << 16) + (s << 15)) - ff_view.y) + 0x80) >> 8;
-                    lt = port_fog_ltab((int)lv, lt, (int)f);
-                }
-                port_gl_poly(v, 4, tex, 0, lt);
+                for (gy = by; gy < by + bw && gy <= cy + b; gy += s)
+                    for (gx = bx; gx < bx + bw && gx <= cx + b; gx += s) {
+                        long dx = gx + s / 2 - cx, dy = gy + s / 2 - cy;
+                        long r = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+                        if (r >= a && r < b)
+                            far_square(gx, gy, s, r);
+                    }
             }
+    }
+    if (kept) {                         /* the kept mesh, and its squares with a blast's texture */
+        const uint8_t *tex[64], *lt[16];
+        for (i = 0; i < 64; i++)
+            tex[i] = fk.tused[i] && i < planet_tex_count ? planet_tex[i] : NULL;
+        for (i = 0; i < 16; i++)
+            lt[i] = !fk.lused[i] ? NULL : port_s3d_haze_ltab ? port_s3d_haze_ltab + i * 0x1800 : grd_screen->ltab;
+        port_gl_far_draw(fk.gen, fk.key.cx - vx, fk.key.cy - vy, tex, 64, lt, 16);
+        fs.rz = fabsf(M[6]) + fabsf(M[8]) + hmax * fabsf(M[7]);
+        fs.rx = fabsf(M[0]) + fabsf(M[2]) + hmax * fabsf(M[1]);
+        for (i = 0; i < fk.nblast; i++) {
+            long gx = fk.blast[i][0], gy = fk.blast[i][1], dx = gx - cx, dy = gy - cy;
+            long r = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+            far_square(gx, gy, 1, r);
+        }
     }
 }

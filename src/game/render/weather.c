@@ -1298,54 +1298,78 @@ static void gl_catch(TrVert **pts, long n, const uchar *tex, int colour, const u
 /* GPU rendering draws the ground (port/video/gpuland.c): the game's own square is then only what
  * says where the ground shows (the canvas's shadow) and a colour for a pixel the card leaves out,
  * so it is filled plain, in its texture's middle texel lit by the corners' mean light, instead of
- * mapped (the sharp view's dearest drawing).  Not with the water's High reflection (it mirrors the
- * land's pixels) nor in the infrared */
+ * mapped (the sharp view's dearest drawing).  The water's reflections mirror the land's pixels,
+ * plain then: the card adds its ground's detail to them (rndsky.c, gpuland.h port_gl_refl); with
+ * High only when it can.  Not in the infrared */
 extern int port_water_full;
 static int gl_plain(void)
 {
-    return port_gl_capturing && port_gl_ok && port_s3d_on && port_water_full != 2 && !grd_canvas->gc.fill_type;
+    return port_gl_capturing && port_gl_ok && port_s3d_on && (port_water_full != 2 || port_gl_refl_ok) &&
+           !grd_canvas->gc.fill_type;
 }
 
+/* each edge's x at the rows' middles in 16.16, a step a row (the x87's float compares and
+ * conversions were most of the fill: the polygons are small, a few pixels a row) */
 static void gl_fill(TrVert **pts, long n, const uchar *tex)
 {
     uchar *bits = grd_canvas->bm.bits;
-    long row = grd_canvas->bm.row, w = grd_canvas->bm.w, h = grd_canvas->bm.h, i, y, y0, y1, sh = 0;
-    float ymin = 1e9f, ymax = -1e9f;
+    long row = grd_canvas->bm.row, w = grd_canvas->bm.w, h = grd_canvas->bm.h, i, y, y0, y1, sh = 0, ne = 0;
+    long er0[16], er1[16], ymin = 0x7FFFFFFF, ymax = -0x7FFFFFFF;
+    fix ex[16], ek[16];
     uchar c;
+    unsigned short m;
     for (i = 0; i < n; i++) {
-        float sy = *(fix *)&pts[i]->f00[4] / 65536.0f;
-        ymin = sy < ymin ? sy : ymin;
-        ymax = sy > ymax ? sy : ymax;
+        const fix *a = (const fix *)pts[i]->f00, *b = (const fix *)pts[(i + 1) % n]->f00;
+        fix ay = a[1], by = b[1], lo = ay < by ? ay : by, hi = ay < by ? by : ay;
+        ymin = ay < ymin ? ay : ymin;
+        ymax = ay > ymax ? ay : ymax;
         sh += pts[i]->shade >> 16;
+        if (ay == by)
+            continue;
+        /* the rows whose middle is in lo .. hi (the lower end in, the upper out): ceil(v - 0.5) */
+        er0[ne] = (long)((lo - 0x8000 + 0xFFFF) >> 16);
+        er1[ne] = (long)((hi - 0x8000 + 0xFFFF) >> 16);
+        er0[ne] = er0[ne] < 0 ? 0 : er0[ne];  /* (the rows above the canvas skipped) */
+        if (er0[ne] >= er1[ne])
+            continue;
+        ek[ne] = (fix)(((long long)(b[0] - a[0]) << 16) / (by - ay));
+        ex[ne] = a[0] + (fix)(((long long)((er0[ne] << 16) + 0x8000 - ay) * (b[0] - a[0])) / (by - ay));
+        ne++;
     }
     sh /= n;
     c = grd_screen->ltab[((sh < 0 ? 0 : sh > 23 ? 23 : sh) << 8) | tex[32 * 64 + 32]];
-    y0 = (long)ceilf(ymin - 0.5f);
-    y1 = (long)ceilf(ymax - 0.5f);
+    m = (unsigned short)(0x100 | c);
+    y0 = (long)((ymin - 0x8000 + 0xFFFF) >> 16);
+    y1 = (long)((ymax - 0x8000 + 0xFFFF) >> 16);
     y0 = y0 < 0 ? 0 : y0;
     y1 = y1 > h ? h : y1;
     port_gl_shadow(1);
     for (y = y0; y < y1; y++) {
-        float yc = y + 0.5f, xl = 1e9f, xr = -1e9f;
-        long x, xa, xb;
-        for (i = 0; i < n; i++) {       /* where the edges cross the row's middle */
-            const fix *a = (const fix *)pts[i]->f00, *b = (const fix *)pts[(i + 1) % n]->f00;
-            float ax = a[0] / 65536.0f, ay = a[1] / 65536.0f, bx = b[0] / 65536.0f, by = b[1] / 65536.0f, x2;
-            if ((ay <= yc) == (by <= yc))
+        fix xl = 0x7FFFFFFF, xr = -0x7FFFFFFF;
+        long xa, xb;
+        for (i = 0; i < ne; i++) {      /* where the edges cross the row's middle */
+            if (y < er0[i] || y >= er1[i])
                 continue;
-            x2 = ax + (yc - ay) * (bx - ax) / (by - ay);
-            xl = x2 < xl ? x2 : xl;
-            xr = x2 > xr ? x2 : xr;
+            xl = ex[i] < xl ? ex[i] : xl;
+            xr = ex[i] > xr ? ex[i] : xr;
+            ex[i] += ek[i];
         }
-        xa = (long)ceilf(xl - 0.5f);
-        xb = (long)ceilf(xr - 0.5f);
+        if (xl > xr)
+            continue;
+        xa = (long)((xl - 0x8000 + 0xFFFF) >> 16);
+        xb = (long)((xr - 0x8000 + 0xFFFF) >> 16);
         xa = xa < 0 ? 0 : xa;
         xb = xb > w ? w : xb;
-        for (x = xa; x < xb; x++) {
-            uchar *p = bits + y * row + x;
-            *p = c;
-            if (port_gl_sh)
-                port_gl_sh[p - port_gl_sh_base] = (unsigned short)(0x100 | c);
+        if (xb > xa) {
+            uchar *p = bits + y * row + xa;
+            unsigned short *q = port_gl_sh ? port_gl_sh + (p - port_gl_sh_base) : NULL;
+            long k, nn = xb - xa;
+            memset(p, c, nn);
+            if (q)
+                for (k = 0; k < nn; k++)
+                    q[k] = m;
+            if (q && port_gl_fxsh)      /* (a picture the card draws there before is behind it) */
+                memset(port_gl_fxsh + (p - port_gl_sh_base), 0, nn * sizeof *port_gl_fxsh);
         }
     }
     port_gl_shadow(0);

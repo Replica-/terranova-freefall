@@ -626,6 +626,17 @@ uchar particle_2A5914(long h)
 void particle_2A59DC(long type, Particle *p, long x, long y, fix w)
 {
     long size = w * 50;
+#ifndef TN_WATCOM_ABI
+    /* a shot's particle: "Special FX" draws it in high definition (specialfx.c): its colour a
+     * translucency table's (| 0x100), or the palette's for kind 7 (down its ramp as it ages) */
+    if (port_sfx_dots) {
+        long k = type == 2 ? p->kind : type;
+        long c = k == 1 || k == 6 ? ptc_motion[ptc_cur_group].color :
+                 k == 7 ? p->color + ((p->kind * p->life) >> 8) : p->color;   /* (7: its ramp by its age) */
+        if (port_sfx_dot(x, y, w, (int)(k == 7 ? c & 0xFF : (c & 0xFF) | 0x100), ptc_cx, ptc_cy, ptc_sx, ptc_sy))
+            return;
+    }
+#endif
     for (;;) {
         switch ((ulong)type) {
         case 0:

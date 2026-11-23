@@ -156,12 +156,15 @@ void port_screen_load(void (*get)(const char *key, char *out, int size))
     get("screen_truecolour", v, sizeof v);
     port_truecol = !SDL_strcasecmp(v, "glow") ? 2 : !SDL_strcasecmp(v, "on");
     v[0] = 0;
-    get("screen_renderer", v, sizeof v);       /* "GPU rendering": gpuland.c (FREEFALL_GPU_LAND overrides it) */
-    port_gl = !SDL_strcasecmp(v, "gpu");
+    get("screen_renderer", v, sizeof v);       /* "GPU rendering": gpuland.c (FREEFALL_GPU_LAND overrides it); */
+    port_gl = !v[0] || !SDL_strcasecmp(v, "gpu");   /* on unless "software" (without Direct3D 12: the game's own) */
     v[0] = 0;
     get("screen_gpu_ground", v, sizeof v);     /* (its first name) */
     if (!SDL_strcasecmp(v, "on"))
         port_gl = 1;
+    v[0] = 0;
+    get("screen_specialfx", v, sizeof v);      /* "Special FX" (specialfx.c): on unless "off" */
+    port_sfx_on = SDL_strcasecmp(v, "off") != 0;
     v[0] = 0;
     get("screen_map", v, sizeof v);             /* "smooth" and "soft": earlier test builds' */
     port_map_smooth = !SDL_strcasecmp(v, "on") || !SDL_strcasecmp(v, "smooth") || !SDL_strcasecmp(v, "soft");
@@ -175,6 +178,8 @@ void port_screen_load(void (*get)(const char *key, char *out, int size))
     get("screen_effects", port_fx_pack, sizeof port_fx_pack);
     port_obj_pack[0] = 0;
     get("screen_objpack", port_obj_pack, sizeof port_obj_pack);
+    port_ground_pack[0] = 0;
+    get("screen_groundpack", port_ground_pack, sizeof port_ground_pack);   /* "Ground mod" (hdground.c) */
     port_ck_pack[0] = 0;
     get("screen_cockpit", port_ck_pack, sizeof port_ck_pack);
     port_arms_pack[0] = 0;
@@ -233,8 +238,8 @@ void port_screen_save(FILE *f)
         fprintf(f, "screen_fog=on\n");
     if (port_truecol)
         fprintf(f, "screen_truecolour=%s\n", port_truecol == 2 ? "glow" : "on");
-    if (port_gl)
-        fprintf(f, "screen_renderer=gpu\n");
+    fprintf(f, "screen_renderer=%s\n", port_gl ? "gpu" : "software");     /* (both on when not written) */
+    fprintf(f, "screen_specialfx=%s\n", port_sfx_on ? "on" : "off");
     if (port_water_full)
         fprintf(f, "screen_water=%s\n", port_water_full == 2 ? "high" : "medium");
     if (port_water_ripples)
@@ -247,6 +252,8 @@ void port_screen_save(FILE *f)
         fprintf(f, "screen_effects=%s\n", port_fx_pack);
     if (port_obj_pack[0])
         fprintf(f, "screen_objpack=%s\n", port_obj_pack);
+    if (port_ground_pack[0])
+        fprintf(f, "screen_groundpack=%s\n", port_ground_pack);
     if (port_ck_pack[0])
         fprintf(f, "screen_cockpit=%s\n", port_ck_pack);
     if (port_arms_pack[0])
@@ -618,7 +625,7 @@ static const char *labels[S_COUNT] = {
     "3D resolution", "Widescreen", "Anti-aliasing", "Fog", "True colour", "Map smoothing", "Effects mod", "Objects mod",
     "Cockpit mod", "Dynamic helmet", "Arms mod", "Infrared", "Scaling", "Smooth videos", "Movie size",
     "Terrain distance", "Terrain smoothing", "Water reflection", "Water ripples", "Water effects",
-    "Object distance", "Enemy distance", "Tree size", "Tree explosion", "GPU rendering",
+    "Object distance", "Enemy distance", "Tree size", "Tree explosion", "GPU rendering", "Special FX", "Ground mod",
     "Brightness", "Gamma", "Contrast", "Colour", "Scanlines", "Effect",
     "Switch all filters off",
 };
@@ -637,6 +644,9 @@ int port_screen_usable(int i)
         return port_widescreen != 0;
     case S_HMOTION:
         return port_widescreen != 0 && port_ck_pack[0] != 0;
+    case S_SFX:
+    case S_GROUNDPACK:
+        return port_gl != 0;
     }
     return 1;
 }
@@ -746,6 +756,14 @@ const char *port_screen_help_v(int i, int v)
             return "Explosions and effects from the Mods folder";
         return port_fx_packs(packs, 1) ? "Off: the game's own effects" : "No effects mods in the Mods folder";
     }
+    case S_GROUNDPACK: {
+        char packs[1][64];
+        if (!port_gl)
+            return "Needs GPU rendering";
+        if (port_ground_pack[0])
+            return "The ground's textures in high definition, from the Mods folder";
+        return port_ground_packs(packs, 1) ? "Off: the game's own ground" : "No ground mods in the Mods folder";
+    }
     case S_OBJPACK: {
         char packs[1][64];
         if (port_obj_pack[0])
@@ -778,6 +796,11 @@ const char *port_screen_help_v(int i, int v)
         if (v && gpu_unavailable)
             return "Needs Direct3D 12";
         return v ? "The graphics card draws the world, full colour (more to come)" : "Off: the game's own drawing";
+    case S_SFX:
+        if (!port_gl)
+            return "Needs GPU rendering";
+        return v ? "Explosions and lasers made by the graphics card, lighting the land" :
+                   "Off: the game's explosions and lasers";
     case S_INFRARED:
         return v ? "Real thermal camera vision" : "Classic: the game's infrared colours";
     case S_SCALE:
@@ -878,6 +901,9 @@ void port_screen_value(int i, char *buf, size_t n)
     case S_OBJPACK:
         SDL_snprintf(buf, n, "%.30s", port_obj_pack[0] ? port_obj_pack : "Off");
         break;
+    case S_GROUNDPACK:
+        SDL_snprintf(buf, n, "%.30s", port_ground_pack[0] ? port_ground_pack : "Off");
+        break;
     case S_CKPACK:
         SDL_snprintf(buf, n, "%.30s", port_ck_pack[0] ? port_ck_pack : "Off");
         break;
@@ -895,6 +921,9 @@ void port_screen_value(int i, char *buf, size_t n)
         break;
     case S_GPULAND:
         SDL_snprintf(buf, n, "%s", port_gl ? "On" : "Off");
+        break;
+    case S_SFX:
+        SDL_snprintf(buf, n, "%s", port_sfx_on ? "On" : "Off");
         break;
     case S_INFRARED:
         SDL_snprintf(buf, n, "%s", port_ir_style ? "Sci-fi" : "Classic");
@@ -983,12 +1012,14 @@ void port_screen_change(int i, int dir)
     case S_EFFECTS:                     /* Off, then each mod with an Effects folder (Objects, ...) */
     case S_OBJPACK:
     case S_CKPACK:
-    case S_ARMS: {
+    case S_ARMS:
+    case S_GROUNDPACK: {
         static char packs[32][64];
         char *pack = i == S_OBJPACK ? port_obj_pack : i == S_CKPACK ? port_ck_pack : i == S_ARMS ? port_arms_pack :
-                     port_fx_pack;
+                     i == S_GROUNDPACK ? port_ground_pack : port_fx_pack;
         int np = i == S_OBJPACK ? port_obj_packs(packs, 32) : i == S_CKPACK ? port_ck_packs(packs, 32) :
-                 i == S_ARMS ? port_arms_packs(packs, 32) : port_fx_packs(packs, 32), k, cur = -1;
+                 i == S_ARMS ? port_arms_packs(packs, 32) : i == S_GROUNDPACK ? port_ground_packs(packs, 32) :
+                 port_fx_packs(packs, 32), k, cur = -1;
         for (k = 0; k < np; k++)
             if (!SDL_strcasecmp(packs[k], pack))
                 cur = k;
@@ -1011,6 +1042,9 @@ void port_screen_change(int i, int dir)
         break;
     case S_GPULAND:
         port_gl = !port_gl;
+        break;
+    case S_SFX:
+        port_sfx_on = !port_sfx_on;
         break;
     case S_INFRARED:
         port_ir_style = !port_ir_style;
@@ -1073,6 +1107,7 @@ int port_screen_get(int i)
     case S_TREESIZE: return port_tree_size != 0;
     case S_BURN: return port_burn != 0;
     case S_GPULAND: return port_gl != 0;
+    case S_SFX: return port_sfx_on != 0;
     case S_INFRARED: return port_ir_style != 0;
     case S_SCALE: return scale_mode;
     case S_VIDEOS: return port_smooth_videos != 0;

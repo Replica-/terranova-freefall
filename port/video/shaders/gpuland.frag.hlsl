@@ -14,6 +14,13 @@
  * viewer (its view-space point turned back by the view's inverse), t^2 (2 - t) of the way from the
  * fog's start to its end, toward its colour, in full colour (the game's light tables fog each
  * square through one of 16 levels).
+ * "Special FX" (port/mods/specialfx.c): up to 8 lights (explosions, laser hits) light the ground
+ * around them before the fog, by their distance in view space (squares), (1 - d^2 / r^2)^2; up to
+ * 16 burnt patches (destroyed buildings) blacken it, by its place on the map (the view's inverse,
+ * so they stay put as the view moves): ragged at their edge, charred black in the middle, with
+ * embers glowing while the ruin burns.  params.y: the game's time (s), the embers' flicker.
+ * "Ground pack" (port/mods/hdground.c): a texture the pack has (hdmap) is its picture instead,
+ * 256 x 256 with mipmaps, filtered, lit by the light row's fit as the far land is.
  * SDL_GPU's layout for fragment shaders: textures and samplers in space 2, uniforms in space 3. */
 #ifdef __spirv__
 #define VK(x) [[vk::x]]
@@ -31,6 +38,11 @@ VK(binding(6, 2)) SamplerState s1 : register(s1, space2);
 VK(binding(7, 2)) SamplerState s2 : register(s2, space2);
 VK(binding(8, 2)) SamplerState trilinear : register(s3, space2);
 VK(binding(9, 2)) SamplerState s4 : register(s4, space2);
+VK(binding(10, 2)) Texture2DArray<float4> hd : register(t5, space2);      /* "Ground pack"'s textures, mipmapped */
+VK(binding(11, 2)) SamplerState hds : register(s5, space2);
+VK(binding(12, 2)) Texture2DArray<float4> skytex : register(t6, space2);  /* the water's sky: the clouds in colour, a layer
+                                                                          * for each distance shade, mipmapped */
+VK(binding(13, 2)) SamplerState skys : register(s6, space2);
 
 VK(binding(0, 3))
 cbuffer Look : register(b0, space3) {
@@ -39,7 +51,77 @@ cbuffer Look : register(b0, space3) {
     float4 fog_colour;
     float4 inv0, inv1, inv2;    /* the view's inverse: view space to (ey, height, ex) */
     float4 mz;          /* the view's offset */
+    float4 lpos[8];     /* "Special FX"'s lights: view x, y, z, radius (0: none) */
+    float4 lcol[8];     /* ... their colour */
+    float4 spos[16];    /* the burnt patches: from the viewer south, east (squares), radius, how black (0: none) */
+    float4 sinfo[16];   /* ... seed, embers' glow */
+    float4 hdmap[64];   /* each texture's "Ground pack" layer + 1 (0: none), four to a float4 */
+    float4 water;       /* the card's water: on, the viewer south, east (squares, mod 256), time (s) */
+    float4 water_sky;   /* ... the cloud layer: its height above the eye, its texel under the eye (south,
+                         * east), the angle the view spans below its middle */
+    float4 water_flat;  /* ... the plain sky's colour, clouds (1) or the plain sky (0) */
+    float4 water_dist[3];   /* ... the clouds' distance steps (squares, 11) */
+    uint4 wbits[2];     /* ... the shores' colour numbers that are water (bit c) */
+    uint4 wlay[4];      /* ... each layer's water, 2 bits: 0 none, 1 all over, 2 a shore */
 };
+
+float hash2(int2 i)
+{
+    uint n = uint(i.x) * 1973u + uint(i.y) * 9277u + 0x68e31da4u;
+    n = (n << 13u) ^ n;
+    n = n * (n * n * 15731u + 789221u) + 1376312589u;
+    return float(n & 0x7fffffffu) / float(0x7fffffff);
+}
+
+float vnoise(float2 p)
+{
+    int2 i = int2(floor(p));
+    float2 f = p - floor(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(hash2(i), hash2(i + int2(1, 0)), u.x), lerp(hash2(i + int2(0, 1)), hash2(i + int2(1, 1)), u.x), u.y);
+}
+
+float3 scorched(float3 c, float3 view)
+{
+    if (spos[0].w <= 0.0)
+        return c;
+    float3 p = view - mz.xyz;
+    float2 d2 = float2(dot(inv0.xyz, p), dot(inv2.xyz, p));
+    for (int k = 0; k < 16; k++) {
+        if (spos[k].w <= 0.0)
+            break;
+        float2 q = (d2 - spos[k].xy) / spos[k].z;
+        float r = length(q);
+        if (r > 1.4)
+            continue;
+        float2 o = sinfo[k].x * float2(13.1, 7.7);
+        float n = vnoise(q * 3.0 + o) * 0.65 + vnoise(q * 8.0 + o * 1.7) * 0.35;
+        float edge = 0.7 + 0.55 * n;
+        float m = saturate((edge - r) * 3.0) * spos[k].w;              /* scorched */
+        float core = saturate((edge * 0.65 - r) * 4.0) * spos[k].w;   /* charred */
+        c = lerp(c, c * 0.3, m * 0.85);
+        c = lerp(c, c * 0.06 + float3(0.012, 0.011, 0.01), core);
+        if (sinfo[k].y > 0.0) {         /* embers: hot specks in the char, flickering */
+            float e = vnoise(q * 14.0 + o * 2.3);
+            e *= 0.65 + 0.35 * vnoise(q * 5.0 + o + params.y * float2(0.7, 1.1));
+            c += float3(1.0, 0.3, 0.04) * pow(saturate(e * 1.8 - 0.95), 1.5) * core * sinfo[k].y * 2.5;
+        }
+    }
+    return c;
+}
+
+float3 lit_by_fx(float3 c, float3 view)
+{
+    float3 l = 0;
+    for (int k = 0; k < 8; k++) {
+        if (lpos[k].w <= 0.0)
+            break;
+        float3 d = view - lpos[k].xyz;
+        float f = saturate(1.0 - dot(d, d) / (lpos[k].w * lpos[k].w));
+        l += lcol[k].rgb * f * f;
+    }
+    return c + c * l * 2.0 + l * 0.06;
+}
 
 struct PSInput {
     float4 pos : SV_Position;
@@ -90,6 +172,111 @@ float3 lit_fit(float3 c, float L, int lt)
     return saturate(lerp(c0, c1, L - r0));
 }
 
+/* ------------------------------------------------------------ the card's water
+ * On the planets where the game draws its water as land (port_gl_water): the water textures
+ * (a shore's texels whose colour is the water's) become a surface in the texture's own colour (its average, lit), reflecting
+ * the sky more the flatter it is seen (Fresnel), with waves that move: sines over the map,
+ * repeating every 256 squares (as the viewer's place is sent), the ones finer than a few
+ * pixels left out so the far water stays still.  The shore: the water texels' share, smoothed.
+ * The angles on the map (south, up, east in squares: the view's inverse, its heights in 24ths of
+ * a square), where they are true: the view space is squeezed differently along each axis. */
+
+bool is_water(int c)
+{
+    return ((wbits[c >> 7][(c >> 5) & 3] >> (uint)(c & 31)) & 1u) != 0;
+}
+
+float water_share(float2 uv, int layer)
+{
+    float2 p = uv - 0.5;
+    int2 t = int2(floor(p));
+    float2 f = p - floor(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float w00 = is_water(colour_at(t, layer)) ? 1.0 : 0.0;
+    float w10 = is_water(colour_at(t + int2(1, 0), layer)) ? 1.0 : 0.0;
+    float w01 = is_water(colour_at(t + int2(0, 1), layer)) ? 1.0 : 0.0;
+    float w11 = is_water(colour_at(t + int2(1, 1), layer)) ? 1.0 : 0.0;
+    return lerp(lerp(w00, w10, f.x), lerp(w01, w11, f.x), f.y);
+}
+
+/* the waves' slope (south, east) at map point a (squares), pixels of px squares */
+float2 water_slope(float2 a, float t, float px)
+{
+    static const float3 W[6] = {        /* waves: cycles per 256 squares (south, east), steepness */
+        float3(180, 70, 0.05), float3(-95, 160, 0.05), float3(230, -130, 0.04),
+        float3(40, -300, 0.035), float3(-350, -90, 0.03), float3(500, 260, 0.025) };
+    float2 s = 0;
+    for (int k = 0; k < 6; k++) {
+        float2 K = W[k].xy * (6.2831853 / 256.0);
+        float kl = length(K);
+        float fade = saturate(6.2831853 / kl / (px * 6.0) - 1.0);     /* its length against the pixel's */
+        float ph = dot(K, a) - sqrt(9.8 * kl) * 0.35 * t;
+        s += K / kl * (W[k].z * cos(ph) * fade);
+    }
+    return s;
+}
+
+#define WATER_HS (1.0 / 24.0)           /* the view's height unit in squares */
+
+/* the sky ray r (the map's south, up, east, in squares) meets: the cloud layer as the game's reflection maps it (rndsky.c
+ * water_full_setup: from the eye, its texel along the map's south and east, shaded by its
+ * distance's step; the steps blended so they don't band), filtered over the pixel's footprint
+ * there; or the plain sky */
+float3 sky_in(float3 r)
+{
+    float3 R = r;
+    float2 hit = R.xz * (water_sky.x * WATER_HS / max(R.y, 1e-4));
+    float2 q = (water_sky.yz + hit) / 256.0;
+    float2 gx = ddx(q), gy = ddy(q);    /* (before the branches below) */
+    if (water_flat.w < 0.5)
+        return water_flat.rgb;
+    if (R.y <= 1e-4)
+        return skytex.SampleLevel(skys, float3(0, 0, 11), 8.0).rgb;
+    float d = length(hit);
+    float row = 0.0;
+    if (d >= water_dist[0].x) {
+        int k = 1;
+        while (k < 11 && d >= water_dist[k >> 2][k & 3])
+            k++;
+        if (k < 11) {
+            float a = water_dist[(k - 1) >> 2][(k - 1) & 3], b = water_dist[k >> 2][k & 3];
+            row = (k - 1) + saturate((d - a) / max(b - a, 1e-3));
+        } else
+            row = 11.0;
+    }
+    float r0 = floor(row);
+    float3 c0 = skytex.SampleGrad(skys, float3(q, r0), gx, gy).rgb;
+    float3 c1 = skytex.SampleGrad(skys, float3(q, min(r0 + 1.0, 11.0)), gx, gy).rgb;
+    return lerp(c0, c1, row - r0);
+}
+
+/* the water: the sky mirrored, filtered and covered by the water's own colour (its texture's
+ * average, lit) more the steeper it is seen, as the game's reflection tables blend them
+ * (rndsky.c water_full_tables: step k of 16 by the angle below the horizon over the view's
+ * half-height, held from 11; opacity 1/4 + 3/64 a step, a third of the rest filtered) */
+float3 watered(float3 ground, float2 uv, int layer, float L, int lt, float tpp, float3 view)
+{
+    if (water.x < 0.5)
+        return ground;
+    uint st = (wlay[layer >> 6][(layer >> 4) & 3] >> (uint)((layer & 15) * 2)) & 3u;
+    if (st == 0u)
+        return ground;
+    float share = st == 1u ? 1.0 : water_share(uv, layer);
+    if (share <= 0.0)
+        return ground;
+    float3 p = view - mz.xyz;
+    float3 w = float3(dot(inv0.xyz, p), dot(inv1.xyz, p) * WATER_HS, dot(inv2.xyz, p));    /* from the eye */
+    float3 d = normalize(w);
+    float2 sl = water_slope(w.xz + water.yz, water.w, max(tpp, 1e-4) / 64.0);
+    float3 n = normalize(float3(-sl.x, 1.0, -sl.y));
+    float3 refl = sky_in(reflect(d, n));
+    float3 tint = lit_fit(colours.SampleLevel(trilinear, float3(uv / 64.0, layer), 6.0).rgb, L, lt);   /* (its average: the lake has large flecks) */
+    float k = min(16.0 * asin(saturate(-dot(d, n))) / max(water_sky.w, 0.1), 11.0);
+    float op = 0.25 + k * (3.0 / 64.0), filt = (1.0 - op) / 3.0;
+    float3 c = refl * (1.0 - op - filt + tint * filt) + tint * op;
+    return lerp(ground, c, smoothstep(0.25, 0.75, share));
+}
+
 float4 main(PSInput i) : SV_Target0
 {
     int layer = (int)round(i.sel.x);
@@ -101,9 +288,32 @@ float4 main(PSInput i) : SV_Target0
     float tpp = sqrt(length(dx) * length(dy));      /* (a low angle stretches one way only) */
     float2 fw = max(abs(dx) + abs(dy), 1e-4);
     if (layer < 0)
-        return float4(fogged(lit_colour(-1 - layer, L, lt), i.view), 1.0);
+        return float4(fogged(lit_by_fx(scorched(lit_colour(-1 - layer, L, lt), i.view), i.view), i.view), 1.0);
+    int hl = (int)round(hdmap[layer >> 2][layer & 3]) - 1;
+    if (hl >= 0) {                      /* the ground pack's: full colour, lit by the row's fit */
+        /* the point in its square (texels), kept off the square's edges by half a texel of the
+         * level read, so the filter never reaches round to the texture's far side */
+        float2 base = floor(i.uv / 64.0) * 64.0;
+        float2 q = i.uv - base;
+        float3 c = hd.SampleGrad(hds, float3(clamp(q, 0.125, 63.875) / 64.0, hl), dx / 64.0, dy / 64.0).rgb;
+        /* near the square's edge the pack's colours at large scale put back to the game's
+         * texture's (whose edges meet their neighbours'), its detail kept: no seam between squares */
+        float2 e = min(q, 64.0 - q);
+        float near_edge = 1.0 - smoothstep(0.0, 4.0, min(e.x, e.y));
+        if (near_edge > 0.0) {
+            float lh = max(2.0, log2(max(tpp, 1e-4) * 4.0));   /* the pack's level of 64 x 64 or coarser */
+            float lo = lh - 2.0;                                /* ... the game texture's at that scale */
+            float hh = 32.0 / exp2(8.0 - floor(lh)), ho = 32.0 / exp2(6.0 - floor(lo));
+            float3 hd_low = hd.SampleLevel(hds, float3(clamp(q, hh, 64.0 - hh) / 64.0, hl), lh).rgb;
+            float3 og_low = colours.SampleLevel(trilinear, float3(clamp(q, ho, 64.0 - ho) / 64.0, layer), lo).rgb;
+            c = saturate(c + (og_low - hd_low) * near_edge);
+        }
+        c = watered(lit_fit(c, L, lt), i.uv, layer, L, lt, tpp, i.view);
+        return float4(fogged(lit_by_fx(scorched(c, i.view), i.view), i.view), 1.0);
+    }
     if (params.x < 0.5)
-        return float4(fogged(lit_colour(colour_at(int2(floor(i.uv)), layer), L, lt), i.view), 1.0);
+        return float4(fogged(lit_by_fx(scorched(watered(lit_colour(colour_at(int2(floor(i.uv)), layer), L, lt), i.uv, layer, L, lt, tpp,
+                                                        i.view), i.view), i.view), i.view), 1.0);
 
     float3 nearc = 0, farc = 0;
     float far_k = saturate(log2(max(tpp, 1e-4)) + 0.5);     /* 0 up to 0.7 texels a pixel, 1 from 1.4 */
@@ -120,5 +330,6 @@ float4 main(PSInput i) : SV_Target0
     }
     if (far_k > 0.0)
         farc = lit_fit(colours.SampleGrad(trilinear, float3(i.uv / 64.0, layer), dx / 64.0, dy / 64.0).rgb, L, lt);
-    return float4(fogged(lerp(nearc, farc, far_k), i.view), 1.0);
+    float3 c = watered(lerp(nearc, farc, far_k), i.uv, layer, L, lt, tpp, i.view);
+    return float4(fogged(lit_by_fx(scorched(c, i.view), i.view), i.view), 1.0);
 }

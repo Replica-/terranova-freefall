@@ -24,12 +24,18 @@
  *   --mouselook the Advanced controls style: mouselook in missions (the reticle stays at the
  *               view's centre; the middle button frees the pointer for the HUD); also
  *               controls=advanced in tnfree.ini (classic, before vanilla: the game's), with
- *               mouse_sensitivity=100 (percent) and mouse_invert=on|off
+ *               mouse_sensitivity=100 (percent), mouse_invert=on|off and mouse_maxturn=540 (the
+ *               fastest the mouse turns or tilts the view, degrees a second of real time;
+ *               0: no limit)
  * tnfree.ini fullscreen=on starts the game full screen (off: a window; Alt+Enter switches); with
  * no fullscreen line yet (the first start) it starts full screen, in a window if that fails.
  * tnfree.ini smooth_fps=true runs at 60 frames a second (with the hit test fix), false (the
  * default) at the game's 25; --fps overrides it.  In the game, O (in a mission Esc too)
  * opens the options screen (options.c), which changes these settings and saves them here.
+ *   --play N    straight into mission N (testing): no movies, menus, briefing or outfitting,
+ *               the suit's default equipment; the game quits when the mission ends.  --play test
+ *               (or test,MAP: 0..14; 3, trees and buildings, by default) a battle: the Random Scenario Builder's mission on that map
+ *               with every unit slot full (port/test/playtest.c)
  *   --mission N New Campaign starts at the campaign's mission N (the game's mission numbers:
  *               README.txt), with its briefing and outfitting, and the campaign goes on from
  *               there; only for this run (the game's own start mission, ff_options[0x50], camplist.c)
@@ -154,6 +160,7 @@ static void ini_write_dirs(const char *game, const char *cd)
     fprintf(f, "controls=%s\n", port_mouselook ? "advanced" : "classic");    /* (vanilla before) */
     fprintf(f, "mouse_sensitivity=%d\n", port_mouselook_sens);
     fprintf(f, "mouse_invert=%s\n", port_mouselook_invert ? "on" : "off");
+    fprintf(f, "mouse_maxturn=%d\n", port_mouselook_maxturn);
     fprintf(f, "fullscreen=%s\n", port_fullscreen ? "on" : "off");
     fprintf(f, "smooth_fps=%s\n", port_smooth_fps ? "true" : "false");
     fprintf(f, "auto_target_camera=%s\n", port_auto_targcam ? "on" : "off");
@@ -300,6 +307,25 @@ int main(int argc, char **argv)
             mouselook_arg = 1;
         else if (strcmp(argv[i], "--bench") == 0)
             port_bench = 1;
+        else if (strcmp(argv[i], "--play") == 0 && i + 1 < argc) {
+            extern long port_play_mission, port_play_test;     /* lockstep.c, playtest.c */
+            const char *a = argv[++i];
+            if (!strncmp(a, "test", 4)) {   /* a battle for testing (playtest.c), on map a[5..] */
+                port_play_test = a[4] == ',' ? atoi(a + 5) : 3;
+                port_play_mission = 0x2A;
+            } else if (!strncmp(a, "calm", 4)) {    /* ... a quiet one: three enemies (playtest.c) */
+                enum { CALM_MAP = 11 };         /* (its map by default: green sky, a lake, alien plants) */
+                extern int port_play_calm;
+                port_play_calm = 1;
+                port_play_test = a[4] == ',' ? atoi(a + 5) : CALM_MAP;
+                port_play_mission = 0x2A;
+            } else
+                port_play_mission = atoi(a);
+            if (port_play_mission < 1 || port_play_mission > 0x2F) {
+                port_log("--play takes a mission number from 1 to 47 (README.txt lists them)\n");
+                return 1;
+            }
+        }
         else if (strcmp(argv[i], "--mission") == 0 && i + 1 < argc) {
             port_start_mission = atoi(argv[++i]);
             if (port_start_mission < 1 || port_start_mission > 0x2F) {
@@ -392,6 +418,10 @@ int main(int argc, char **argv)
         v[0] = 0;
         ini_read("mouse_invert", v, sizeof v);
         port_mouselook_invert = !strcmp(v, "on");
+        v[0] = 0;
+        ini_read("mouse_maxturn", v, sizeof v);
+        if (v[0])                       /* (0: no limit) */
+            port_mouselook_maxturn = atoi(v) < 0 ? 0 : atoi(v) > 100000 ? 100000 : atoi(v);
         v[0] = 0;
         ini_read("auto_target_camera", v, sizeof v);
         port_auto_targcam = !strcmp(v, "on");

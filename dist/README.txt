@@ -255,15 +255,28 @@ An option that needs another one shows grey until that one is on.
                         resolution 2x, 4x or 6x and Direct3D 12 or Vulkan;
                         the HUD, text, maps and the target's label stay
                         crisp).
-    GPU rendering       Off or On (experimental): the graphics card draws
+    GPU rendering       On (the default) or Off (experimental): the graphics card draws
                         the main 3D view's ground, near and far, in full
                         colour and perspective-correct (its textures no
                         longer swim as you move), the fog for every pixel,
                         and the rain and snow as particles in the world
                         around you.  Always in full colour (True colour
                         On).  The sky, objects and water are still the
-                        game's.  Needs Direct3D 12.  Not part of the
-                        presets.
+                        game's.  Needs Direct3D 12 (without it the game
+                        draws everything itself).  Not part of the presets.
+    Special FX (GPU)    On (the default) or Off (needs GPU rendering): explosions and
+                        lasers made again by the graphics card.  An
+                        explosion is a flash, a shockwave, fire that bursts
+                        out and burns from yellow-hot to soot, sparks and
+                        pieces that fly and fall, and smoke that rises and
+                        stays for seconds after; no two are alike.  Where
+                        a shot lands: dirt and dust, a splash, sparks.
+                        A laser keeps the game's two red bands
+                        and their width as a solid beam, and its trail of
+                        dots as glowing particles, frame by frame as the
+                        game's, with sparks where it hits.  Both light the
+                        ground around them.  Not in the infrared view.  Not
+                        part of the presets.
     Filters             (the right column) Screen filters, only how the
                         picture looks:
                           Brightness, Gamma, Contrast, Colour
@@ -559,7 +572,8 @@ COMMAND LINE AND tnfree.ini
                    MISSION)
   --bench          the benchmark (see BENCHMARK)
 In tnfree.ini: smooth_fps=true, controls=advanced, mouse_sensitivity=100,
-mouse_invert=on, auto_target_camera=on, music_pack=<folder>,
+mouse_invert=on, mouse_maxturn=540 (the fastest the mouse turns the view,
+degrees a second; 0: no limit), auto_target_camera=on, music_pack=<folder>,
 soundfont=<file>, screen_effects=<folder>, screen_objpack=<folder>,
 screen_trees=realistic.
 

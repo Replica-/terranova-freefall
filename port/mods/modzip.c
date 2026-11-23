@@ -50,7 +50,7 @@ static Zip zips[ZIPS];
 static int nzips;
 static SDL_Mutex *mtx;
 
-static const char *const kinds[4] = { "Effects", "Objects", "Cockpits", "Arms" };
+static const char *const kinds[5] = { "Effects", "Objects", "Cockpits", "Arms", "Ground" };
 
 static int is_kind(const char *s, size_t len)
 {

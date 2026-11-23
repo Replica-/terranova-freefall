@@ -48,10 +48,7 @@ static inline fix MUL(fix a, fix b)
 /* edx = a >> 16, eax = a << 16, idiv b (faults like the original; never optimised away) */
 static inline fix DIV(fix a, fix b)
 {
-    long r, hi = a >> 16;
-
-    __asm__ volatile("idivl %3" : "=a"(r), "+d"(hi) : "0"((long)((ulong)a << 16)), "rm"(b) : "cc");
-    return r;
+    return fix_idiv64(a >> 16, (ulong)a << 16, b);     /* (the handler's result, no exception) */
 }
 
 #define SX(m, wx) (MUL((wx) - (m)->x, (m)->inv) >> 16)

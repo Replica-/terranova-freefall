@@ -56,6 +56,11 @@ void port_stream_ready(int n);
 void port_stream_end(int n);
 /* ... the same for the window's thread only, with its own workers (at most 4 threads in all) */
 void port_parallel_display(void (*fn)(void *arg, int part, int thread), void *arg, int n);
+/* the window's jobs run while it goes on (workers.c): add (0: no room), start, busy, wait */
+int port_async_add(void (*fn)(void *arg, int part, int thread), void *arg, int n);
+void port_async_start(void);
+int port_async_busy(void);
+void port_async_wait(void);
 
 /* diagnostics */
 void port_stub_hit(const char *name, unsigned long addr, const char *library);

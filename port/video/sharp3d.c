@@ -180,6 +180,14 @@ int port_cursor_shown(void)
     return tnmouse_hide_count > 0;
 }
 
+volatile int port_hw_cursor;
+
+/* (tnm_int_on: the mouse callback moves it; tnm_frozen: held still) */
+int port_cursor_live(void)
+{
+    return tnmouse_hide_count > 0 && tnm_cursor_drawn && tnm_int_on && !tnm_frozen;
+}
+
 int port_game_paused(void)
 {
     return game_paused != 0;
@@ -321,17 +329,17 @@ static uchar big_stack[STACK_SIZE], big_vd[MAX_COLS * MAX_ROWS];
 /* the water reflection reads rows above the view (the HUD's, in the game's back buffer): room
  * around each sharp picture for that */
 #define MARGIN 0x10000
-static uchar frame_low[PORT_S3D_SLOTS][3][320 * 480];
-static uchar frame_scr[PORT_S3D_SLOTS][3][320 * 480];  /* the view on the screen, at the copy */
-static uchar frame_win[3][320 * 480];   /* the stretched screen: where the view's window is */
-static uchar frame_hudm[3][320 * 480];  /* the main view's HUD pictures' pixels, at the copy */
+static uchar frame_low[PORT_S3D_SLOTS][PORT_S3D_FRAMES][320 * 480];
+static uchar frame_scr[PORT_S3D_SLOTS][PORT_S3D_FRAMES][320 * 480];  /* the view on the screen, at the copy */
+static uchar frame_win[PORT_S3D_FRAMES][320 * 480];   /* the stretched screen: where the view's window is */
+static uchar frame_hudm[PORT_S3D_FRAMES][320 * 480];  /* the main view's HUD pictures' pixels, at the copy */
 #define EDGE 3
 #define HUD_COLS 512
-static uchar frame_hud[3][HUD_COLS * 480];      /* ... the HUD's layer (port_s3d_hud_begin) */
-static uchar frame_high[3][MARGIN + MAX_COLS * MAX_ROWS + MARGIN];
+static uchar frame_hud[PORT_S3D_FRAMES][HUD_COLS * 480];      /* ... the HUD's layer (port_s3d_hud_begin) */
+static uchar frame_high[PORT_S3D_FRAMES][MARGIN + MAX_COLS * MAX_ROWS + MARGIN];
 /* the side screens' views are small: up to SIDE_MAX of the game's pixels */
 #define SIDE_MAX (160 * 120)
-static uchar side_high[PORT_S3D_SLOTS - 1][3][MARGIN + SIDE_MAX * MAX_K * MAX_K + MARGIN];
+static uchar side_high[PORT_S3D_SLOTS - 1][PORT_S3D_FRAMES][MARGIN + SIDE_MAX * MAX_K * MAX_K + MARGIN];
 static uchar data_save[TN_DATA_SIZE];
 #define TEMP_SIZE (4 << 20)
 static uchar big_temp_buf[TEMP_SIZE];   /* temp_malloc's buffer (48 KB in the game) */
@@ -341,11 +349,12 @@ static uchar points_save[1000 * 32];    /* g3_init(1000): the 3D point pool on t
 static uchar blast_save[0x4000];        /* the 4 textures with blast marks (blasttm.c), on the heap */
 extern int port_blast_live;
 
-/* per view (slot 0 the main view, 1..3 the side screens): three pictures, one being made (game
- * thread), one finished, one on the screen (display) */
+/* per view (slot 0 the main view, 1..3 the side screens): four pictures, one being made (game
+ * thread), one finished, one on the screen (display) and the one before it, which the display
+ * keeps showing while it lays the new one out (platform.c: the game never touches either) */
 typedef struct {
-    port_s3d_frame frames[3];
-    port_s3d_frame *making, *done, *shown;
+    port_s3d_frame frames[PORT_S3D_FRAMES];
+    port_s3d_frame *making, *done, *shown, *prev;
     unsigned views, views_at_blit;
     int idle_blits;
     int plain;                          /* the view drew with no picture made (port_s3d_view_plain) */
@@ -362,6 +371,7 @@ static Slot *slot_of(int i)
         sl->making = &sl->frames[0];
         sl->done = &sl->frames[1];
         sl->shown = &sl->frames[2];
+        sl->prev = &sl->frames[3];
     }
     return sl;
 }
@@ -883,7 +893,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     long aspect;
     int was, w = lc->bm.w, h = lc->bm.h, kx, ky, y, e = 0, W, wide_e = port_s3d_wide_e, stretch = 0;
     int ckp = port_ck_on;                       /* a cockpit pack's picture (the display's) */
-    int ey = 0;
+    int ey = 0, m = 0;
     long off, np;
     uint64_t t0;
 
@@ -913,6 +923,21 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
         e = 0;
     if (!slot && e)                     /* the map's view cone widens with the view */
         port_map_cone_wide = (fix)(((long long)(w + 2 * e) << 16) / w);
+    /* mouselook: the main view drawn an eighth of its width more on each side than the window
+     * shows (f->mx, Hor+ as the widescreen's), so that when the window turns the picture by the
+     * mouse between the game's frames (platform.c ml_late) the world is there at its edges, drawn,
+     * not the picture before.  (Not with the goggles' arm: that view is not turned.) */
+    m = 0;
+    if (!slot && !mirror && port_ml_turning && !(port_hud_goggles() && port_arms_pack[0]) && port_ml_late_wanted()) {
+        m = w / 8;
+        if (m > (MAX_COLS / kx - w) / 2 - e)
+            m = (MAX_COLS / kx - w) / 2 - e;
+        if (stretch && w + 2 * (e + m) > HUD_COLS)     /* (room for the targets' layer) */
+            m = (HUD_COLS - w) / 2 - e;
+        if (m < 0)
+            m = 0;
+        e += m;
+    }
     if (kx < 2 && ky < 2 && !e && (slot || !(port_terrain || port_far_smooth || port_fog || port_obj_dist || port_enemy_dist ||
                                              port_fx_pack[0] || port_obj_pack[0] || port_tree_size || port_ir_on() ||
                                              port_tc_mode() || port_gl || port_arms_pack[0])))
@@ -1013,9 +1038,12 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
             wt_ey = ey;
             port_s3d_targ_rec = 1;
         }
+        port_tc_gl = NULL;
         if (!slot && !mirror)           /* the GPU ground: the terrain's polygons caught (gpuland.c) */
             port_gl_begin(&f->gl, big.bm.bits, W, (h + 2 * ey) * ky, hc.half_w, hc.half_h,
                           (float)port_sharp3d / canvas_k());
+        if (port_gl_capturing)          /* ... and True colour's clouds (truecol.c) */
+            port_tc_gl = f->gl;
         ffpipe_29EDB4(&v, &hc);
         if (port_gl_capturing)
             port_gl_far();
@@ -1095,6 +1123,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     f->kx = kx;
     f->ky = ky;
     f->ex = e * kx;
+    f->mx = m * kx;
     f->ey = ey;
     f->wide_e = wide_e;
     f->win = NULL;
@@ -1109,6 +1138,13 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
     f->goggles = port_hud_goggles();
     f->ckpack = ckp;
     f->map = 0;
+    f->ml_on = !slot && !mirror && port_ml_turning;
+    f->ml_x = port_ml_given_x;
+    f->ml_y = port_ml_given_y;
+    f->ml_head = hud_441355;
+    f->ml_pitch = hud_441357;
+    f->ml_fx = hc.zx / 65536.0f * (0x11999 / 65536.0f);   /* (the view's matrix has zoom * 1.1, ffpipe.c) */
+    f->ml_fy = hc.zy / 65536.0f * (0x11999 / 65536.0f);
     if (stretch && w + 2 * e <= HUD_COLS && h <= 480) {
         f->hud = frame_hud[f - sl->frames];
         memset(f->hud, 0, (size_t)(w + 2 * e) * h);
@@ -1322,6 +1358,8 @@ void port_s3d_map(int slot, void *map, long b)
     f->goggles = port_hud_goggles();
     f->ckpack = ckp;
     f->map = 1;
+    f->ml_on = 0;
+    f->mx = 0;
     if (stretch) {
         f->win = frame_win[f - sl->frames];
         win_shape(f, w, h);
@@ -1682,6 +1720,7 @@ static void slot_blit(Slot *sl, const LGRect *r)
     sl->plain = 0;
     sl->views_at_blit = sl->views;
     f->serial = ++serial;
+    f->made_us = port_now_us();
     spin_lock();
     sl->making = sl->done;
     sl->done = f;
@@ -1760,7 +1799,7 @@ static void label_text(int font, char *s, int x, int y, int centre)
 #define LH 160
 #define LABEL_Q 3                       /* the sharp text's size: 3/4 of the game's */
 static uchar lbuf[LW * LH], lmask[LW * LH];
-static uint8_t lab_pool[3][1 << 19];    /* the main view's pictures' label pixels (lab_m) */
+static uint8_t lab_pool[PORT_S3D_FRAMES][1 << 19];    /* the main view's pictures' label pixels (lab_m) */
 
 /* a box [x0, x1) x [y0, y1) of the main view's picture being made whose marked pixels are the
  * HUD's, not the 3D's ("Anti-aliasing" leaves them sharp, platform.c): its mask, zeroed, w x h; NULL
@@ -1773,7 +1812,7 @@ static uint8_t *lab_box(port_s3d_frame *f, int x0, int y0, int x1, int y1)
     if (x1 <= x0 || y1 <= y0 || f->lab_n >= PORT_S3D_LABS)
         return NULL;
     if (!f->lab_m) {
-        f->lab_m = lab_pool[(f - slot_of(0)->frames) % 3];
+        f->lab_m = lab_pool[(f - slot_of(0)->frames) % PORT_S3D_FRAMES];
         f->lab_cap = sizeof lab_pool[0];
     }
     if (f->lab_used + n > f->lab_cap)
@@ -1932,10 +1971,41 @@ const port_s3d_frame *port_s3d_take(int slot)
     spin_lock();
     sl = slot_of(slot);
     if (sl->done->serial > sl->shown->serial) {
-        port_s3d_frame *t = sl->shown;
+        port_s3d_frame *t = sl->prev;
+        sl->prev = sl->shown;
         sl->shown = sl->done;
         sl->done = t;
     }
     spin_unlock();
     return sl->shown->valid ? sl->shown : NULL;
+}
+
+const port_s3d_frame *port_s3d_peek(int slot)
+{
+    Slot *sl;
+    if (!port_s3d_wanted())
+        return NULL;
+    sl = slot_of(slot);
+    return sl->shown->valid ? sl->shown : NULL;
+}
+
+const port_s3d_frame *port_s3d_prev(int slot)
+{
+    Slot *sl;
+    if (!port_s3d_wanted())
+        return NULL;
+    sl = slot_of(slot);
+    return sl->prev->valid ? sl->prev : NULL;
+}
+
+int port_s3d_newer(void)
+{
+    int i, n = 0;
+    if (!port_s3d_wanted())
+        return 0;
+    spin_lock();
+    for (i = 0; i < PORT_S3D_SLOTS; i++)
+        n |= slots[i].making && slots[i].done->serial > slots[i].shown->serial;
+    spin_unlock();
+    return n;
 }

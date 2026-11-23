@@ -105,6 +105,100 @@ void port_game_resume(void)
         ResumeThread(game_thread_handle);
     }
 }
+
+/* FREEFALL_PROFILE=<file> (testing): a thread samples where the game thread is (its eip) every
+ * millisecond while a mission's frames run; at the end the counts per address are written to the
+ * file ("address count", most first), to be named with the exe's symbols (nm) */
+#define PROF_MAX 65536
+static struct { uint32_t eip, n; } prof[PROF_MAX];
+static unsigned long prof_total;
+/* FREEFALL_PROFILE_LEAF=<lo>-<hi> (hex, a function's addresses from nm, e.g. memcpy's, which keeps
+ * a frame pointer): the samples there are counted by their caller too (the return address over
+ * its frame, else the first one on the stack), written as "C address count" */
+static uint32_t prof_leaf_lo, prof_leaf_hi;
+static HANDLE prof_display;             /* FREEFALL_PROFILE_DISPLAY=1: the display's thread sampled instead */
+static struct { uint32_t eip, n; } prof_by[4096];
+
+static void prof_add(void *table, uint32_t size, uint32_t eip)
+{
+    struct { uint32_t eip, n; } *t = table;
+    uint32_t h = (eip * 2654435761u) % size, k;
+    for (k = 0; k < 64; k++, h = (h + 1) % size)
+        if (!t[h].n || t[h].eip == eip) {
+            t[h].eip = eip;
+            t[h].n++;
+            break;
+        }
+}
+
+/* a return address into the exe (a call before it) */
+static int prof_ret(uint32_t r)
+{
+    const uint8_t *p = (const uint8_t *)(uintptr_t)r;
+    return r >= 0x401000 && r < 0x10000000 &&
+           (p[-5] == 0xE8 || (p[-6] == 0xFF && p[-5] == 0x15) || (p[-2] == 0xFF && (p[-1] & 0x38) == 0x10) ||
+            (p[-3] == 0xFF && (p[-2] & 0x38) == 0x10));
+}
+
+static uint32_t prof_caller(uint32_t sp, uint32_t bp)
+{
+    const uint32_t *s = (const uint32_t *)(uintptr_t)sp;
+    int i;
+    if (bp >= sp && bp - sp < 0x1000 && prof_ret(((const uint32_t *)(uintptr_t)bp)[1]))
+        return ((const uint32_t *)(uintptr_t)bp)[1];
+    for (i = 0; i < 24; i++)
+        if (prof_ret(s[i]))
+            return s[i];
+    return 0;
+}
+
+static int SDLCALL prof_thread(void *arg)
+{
+    const char *leaf = SDL_getenv("FREEFALL_PROFILE_LEAF");
+    (void)arg;
+    if (leaf && sscanf(leaf, "%x-%x", &prof_leaf_lo, &prof_leaf_hi) != 2)
+        prof_leaf_lo = prof_leaf_hi = 0;
+    for (;;) {
+        CONTEXT c;
+        HANDLE th = prof_display ? prof_display : game_thread_handle;
+        if (th && (prof_display || !paused) && SuspendThread(th) != (DWORD)-1) {
+            c.ContextFlags = CONTEXT_CONTROL;
+            if (GetThreadContext(th, &c)) {
+                prof_add(prof, PROF_MAX, c.Eip);
+                prof_total++;
+                if (c.Eip >= prof_leaf_lo && c.Eip < prof_leaf_hi)
+                    prof_add(prof_by, 4096, prof_caller(c.Esp, c.Ebp));
+            }
+            ResumeThread(th);
+        }
+        SDL_DelayPrecise(1000000);
+    }
+    return 0;
+}
+
+static int prof_cmp(const void *a, const void *b)
+{
+    return (int)((const uint32_t *)b)[1] - (int)((const uint32_t *)a)[1];
+}
+
+static void prof_write(void)
+{
+    const char *path = SDL_getenv("FREEFALL_PROFILE");
+    static int done;
+    FILE *f;
+    int i;
+    if (done || !path || !*path || !prof_total || !(f = fopen(path, "w")))
+        return;
+    done = 1;
+    qsort(prof, PROF_MAX, sizeof prof[0], prof_cmp);
+    fprintf(f, "# %lu samples\n", prof_total);
+    for (i = 0; i < PROF_MAX && prof[i].n; i++)
+        fprintf(f, "%08X %u\n", prof[i].eip, prof[i].n);
+    qsort(prof_by, 4096, sizeof prof_by[0], prof_cmp);
+    for (i = 0; i < 4096 && prof_by[i].n; i++)
+        fprintf(f, "C %08X %u\n", prof_by[i].eip, prof_by[i].n);
+    fclose(f);
+}
 #else
 #include <pthread.h>
 #include <semaphore.h>
@@ -260,8 +354,26 @@ static unsigned long pace_due;
 static unsigned long shown_gf;          /* the game's frame the present being made shows */
 static unsigned long pace_late, pace_shown;     /* (FREEFALL_PRESENT_TIMES: presents after their refresh) */
 
-/* the display's loop: 1 when there is no new frame to show (the window keeps the last) */
-static int pace_skip(void)
+/* mouselook between the game's frames (ml_late, below): when the display last drew the view so,
+ * the world's turn it drew then (high's pixels) */
+static int ml_late(const port_s3d_frame *f, float *dx, float *dy);
+static volatile uint64_t ml_late_us;
+static float ml_late_dx, ml_late_dy;
+static const port_s3d_frame *s3d_shown(int slot);  /* (the picture on the window: "Laying out") */
+
+/* the mouse has turned the view on since the picture on the window was drawn (ml_late): the same
+ * picture, its world turned, at this refresh */
+static int ml_late_moved(void)
+{
+    float dx, dy;
+    return ml_late_us && ml_late(s3d_shown(0), &dx, &dy) &&
+           (SDL_fabsf(dx - ml_late_dx) >= 0.5f || SDL_fabsf(dy - ml_late_dy) >= 0.5f);
+}
+
+/* the display's loop: what to show now: 2 the game's new frame (pace_due_set: at its refresh),
+ * 1 the last again (presents with nothing new while the frames are not on the refreshes, as
+ * vsync paces them; a turned world), 0 nothing (the window keeps the last) */
+static int pace_next(void)
 {
     static unsigned long shown;
     static uint64_t seen_at;
@@ -279,18 +391,38 @@ static int pace_skip(void)
     n = pace_n;
     tick = pace_tick;
     pace_due_set = 0;
-    /* (the frames coming: not the options screen's stand-still, the menus between missions) */
+    /* (the frames coming: not the options screen's stand-still, the menus between missions; not
+     * the options screen nor the Mission Selector, which draw the pointer where the mouse is each
+     * refresh) */
     if (pace_off || port_lockstep || n < 2 || disp_per_us <= 0 || now - seen_at > 100000 || port_options_open ||
-        refreshes_per_frame() != n) {
+        port_missions_open || port_ms_fading || refreshes_per_frame() != n) {
+        int nf = gf != shown;
         shown = gf;
-        return 0;
+        return nf ? 2 : 1;
     }
     if (gf == shown)
-        return 1;
+        return ml_late_moved() ? 1 : 0;
     shown = gf;
     pace_due = tick + 2 * (unsigned long)n;
     pace_due_set = 1;
-    return 0;
+    return 2;
+}
+
+/* the refreshes until the new frame's (pace_due), by the refreshes' clock; 0 when not paced */
+static long pace_ahead(void)
+{
+    long a;
+    double per;
+    uint64_t now = port_now_us();
+    if (!pace_due_set)
+        return 0;
+    SDL_LockMutex(disp_mutex);
+    per = disp_per_us;
+    a = (long)(pace_due - disp_ticks);
+    if (per > 0 && now > disp_phase)
+        a -= (long)((now - disp_phase) / per);
+    SDL_UnlockMutex(disp_mutex);
+    return per > 0 ? a : 0;
 }
 
 /* present: just before the picture goes up, the refresh before its own begun (so it goes up on
@@ -354,6 +486,12 @@ void port_frame_limit(void)
     if (port_lockstep) {                /* frame comparison runs: no real time (lockstep.c) */
         port_lockstep_frame();
         return;
+    }
+    {
+        extern long port_play_mission;
+        void port_play_frame(void);
+        if (port_play_mission)          /* --play N: straight into the mission (lockstep.c) */
+            port_play_frame();
     }
     if (port_options_open) {            /* the options screen: the mission stands still */
         extern unsigned long tn_ticks, game_last_tick;
@@ -710,9 +848,145 @@ static SDL_Renderer *renderer;
 static SDL_Texture *texture;
 static int tex_w, tex_h;
 static SDL_Texture *menu_tex;           /* "Widescreen": the main menu 854 wide (menuwide.c) */
-static SDL_Texture *s3d_tex[PORT_S3D_SLOTS], *s3d_target;   /* the sharp 3D views, the screen with them */
-static int s3d_tw[PORT_S3D_SLOTS], s3d_th[PORT_S3D_SLOTS], s3d_gw, s3d_gh;
-static struct { unsigned serial, pal; int cx0, cy0, cx1, cy1; } s3d_made[PORT_S3D_SLOTS];  /* in s3d_tex */
+static SDL_Texture *s3d_target;         /* the screen with the sharp 3D views */
+static int s3d_gw, s3d_gh;
+/* The pictures laid out from the game's frames: the sharp 3D views (s3d_tex: s3d_made says what
+ * each holds), the main view's picture behind the stretched screen (ck_tex and with the layered
+ * helmet ckv_tex, ckb_tex: ck_made).  Twice: the window shows one bank while the game's next frame
+ * is laid out into the other by the layout workers ("Laying out", below); the names below are
+ * the bank in use (bank_on). */
+typedef struct {
+    SDL_Texture *b_s3d_tex[PORT_S3D_SLOTS];
+    int b_s3d_tw[PORT_S3D_SLOTS], b_s3d_th[PORT_S3D_SLOTS], b_s3d_keyed[PORT_S3D_SLOTS];
+    struct { unsigned serial, pal; int cx0, cy0, cx1, cy1; } b_s3d_made[PORT_S3D_SLOTS];
+    SDL_Texture *b_s3d_hud;             /* the main view's HUD apart (S3dRows hud), made with s3d_split */
+    int b_s3d_split;
+    SDL_Texture *b_ck_tex, *b_ckv_tex, *b_ckb_tex;
+    int b_ck_tw, b_ck_th, b_ck_keyed;
+    int b_ck_split;                     /* (not the layered helmet) ck_tex the 3D, ckv_tex the rest */
+    struct { unsigned serial, pal, side[PORT_S3D_SLOTS], pack; int xh0, cw; } b_ck_made;
+} Bank;
+static Bank banks[2];
+static int bank_on, bank_shown;         /* the bank drawn with, the one the window shows */
+#define s3d_tex (banks[bank_on].b_s3d_tex)
+#define s3d_tw (banks[bank_on].b_s3d_tw)
+#define s3d_th (banks[bank_on].b_s3d_th)
+#define s3d_made (banks[bank_on].b_s3d_made)
+#define s3d_keyed (banks[bank_on].b_s3d_keyed)
+#define s3d_hud (banks[bank_on].b_s3d_hud)
+#define s3d_split (banks[bank_on].b_s3d_split)
+#define ck_tex (banks[bank_on].b_ck_tex)
+#define ckv_tex (banks[bank_on].b_ckv_tex)
+#define ckb_tex (banks[bank_on].b_ckb_tex)
+#define ck_tw (banks[bank_on].b_ck_tw)
+#define ck_th (banks[bank_on].b_ck_th)
+#define ck_keyed (banks[bank_on].b_ck_keyed)
+#define ck_split (banks[bank_on].b_ck_split)
+#define ck_made (banks[bank_on].b_ck_made)
+
+/* both banks' pictures made again (their contents gone), or their textures gone too (destroy) */
+static void banks_forget(int destroy)
+{
+    int b, i;
+    for (b = 0; b < 2; b++) {
+        Bank *k = &banks[b];
+        for (i = 0; i < PORT_S3D_SLOTS; i++) {
+            if (destroy && k->b_s3d_tex[i])
+                SDL_DestroyTexture(k->b_s3d_tex[i]);
+            if (destroy)
+                k->b_s3d_tex[i] = NULL;
+            SDL_memset(&k->b_s3d_made[i], 0, sizeof k->b_s3d_made[i]);
+        }
+        if (destroy && k->b_s3d_hud)
+            SDL_DestroyTexture(k->b_s3d_hud);
+        if (destroy)
+            k->b_s3d_hud = NULL;
+        if (destroy) {
+            if (k->b_ck_tex)
+                SDL_DestroyTexture(k->b_ck_tex);
+            if (k->b_ckv_tex)
+                SDL_DestroyTexture(k->b_ckv_tex);
+            if (k->b_ckb_tex)
+                SDL_DestroyTexture(k->b_ckb_tex);
+            k->b_ck_tex = k->b_ckv_tex = k->b_ckb_tex = NULL;
+        }
+        k->b_ck_made.serial = 0;
+    }
+}
+
+/* Laying out.  A new frame of the game's is laid out into the bank not shown in three steps (the
+ * display's loop, display_step): the start (LAY_START) takes the new pictures, locks that bank's
+ * textures and hands the rows to the layout workers (port_async_add); it draws nothing.  While
+ * they work, and until the frame is due, the window shows the frames before (LAY_OLD: the pictures
+ * kept by sharp3d.c, the bank shown, nothing laid out again), turned by the mouse (ml_late).  The
+ * end (LAY_DONE) unlocks them, draws the frame's GPU ground and shows the new bank.  So the window's
+ * thread never waits for the rows, and has the refreshes between the game's frames for the turned
+ * pictures.  LAY_NOW: all at once, as before (lockstep runs, FREEFALL_LAYOUT=0). */
+enum { LAY_NOW, LAY_START, LAY_OLD, LAY_DONE };
+static int lay_mode;
+static int lay_busy;                    /* a frame is being laid out (between the start and the end) */
+static unsigned long lay_gf;            /* ... the game's frame it is */
+static uint64_t lay_us;                 /* ... when it started */
+static int lay_rot[PORT_S3D_SLOTS];     /* ... the views it has a new picture of */
+#define LAY_LOCKED 8
+static SDL_Texture *lay_locked[LAY_LOCKED];     /* ... the textures the workers fill */
+static int lay_nlocked;
+
+/* the rows' work done, the textures given back (lay_done), or dropped with them (lay_drop) */
+static void lay_unlock(void)
+{
+    int i;
+    port_async_wait();
+    for (i = 0; i < lay_nlocked; i++)
+        SDL_UnlockTexture(lay_locked[i]);
+    lay_nlocked = 0;
+}
+
+static void lay_drop(void)
+{
+    if (lay_busy)
+        lay_unlock();
+    lay_busy = 0;
+}
+
+/* a texture the workers are filling (unlocked at the end) */
+static void lay_lock(SDL_Texture *t)
+{
+    if (lay_nlocked < LAY_LOCKED)
+        lay_locked[lay_nlocked++] = t;
+}
+
+/* the picture of view slot to draw: LAY_START the newest; LAY_OLD the one shown (while a new one
+ * is laid out, the one before it, kept); LAY_DONE the one laid out */
+static const port_s3d_frame *s3d_shown(int slot)
+{
+    return lay_busy && lay_rot[slot] ? port_s3d_prev(slot) : port_s3d_peek(slot);
+}
+
+static const port_s3d_frame *s3d_frame(int slot)
+{
+    if (lay_mode == LAY_OLD)
+        return s3d_shown(slot);
+    if (lay_mode == LAY_DONE || lay_mode == LAY_START)
+        return port_s3d_peek(slot);     /* (taken at the start: lay_take) */
+    return port_s3d_take(slot);
+}
+
+/* the start: each view's newest picture taken, once */
+static void lay_take(void)
+{
+    int i;
+    for (i = 0; i < PORT_S3D_SLOTS; i++) {
+        const port_s3d_frame *was = port_s3d_peek(i), *f = port_s3d_take(i);
+        lay_rot[i] = f != was;
+    }
+}
+
+/* the GPU ground's mask for picture f: at the start, before the card has drawn its ground */
+static const uint16_t *gl_mask(void *gl, int row)
+{
+    return lay_mode == LAY_START ? port_gl_mask_any(gl, row) : port_gl_mask(gl, row);
+}
 /* "Anti-aliasing: FXAA" (screen.c port_screen_fxaa): the pictures have alpha, 254 where the 3D's
  * pixels are (disp3d) and 255 or 0 elsewhere (the HUD, the maps, the art), so that the pass changes
  * only the 3D; the cockpit's view goes over the stretched screen with its alpha (aa_blend) */
@@ -726,6 +1000,7 @@ static SDL_BlendMode aa_blend(void)
 /* widescreen: the last wide picture's extra columns and the main view's rows (the mouse beside
  * the screen), the pointer drawn there and its bitmap */
 static int wide_nudge;
+static int mouse_buttons;               /* the buttons the game has down */
 static int ml_active;                   /* mouselook has the mouse (below) */
 static int ml_test;                     /* FREEFALL_ML_TEST: a test thread's mouse (no focus needed) */
 static SDL_Texture *wide_cur_tex;
@@ -743,10 +1018,8 @@ static struct {
     int pack, pe;                       /* a cockpit pack's picture: the screen 1:1, pe columns in */
 } ck;
 static SDL_FRect ck_rect;               /* the stretched screen in the window */
-static SDL_Texture *ck_target, *ck_tex;
-static int ck_keyed, s3d_keyed[PORT_S3D_SLOTS];   /* made with the GPU ground's key (gpuland.c) */
-static int ck_gw, ck_gh, ck_tw, ck_th;
-static struct { unsigned serial, pal, side[PORT_S3D_SLOTS], pack; int xh0, cw; } ck_made;   /* in ck_tex */
+static SDL_Texture *ck_target;
+static int ck_gw, ck_gh;
 static uint64_t ck_good_us;             /* when ck_target last had a cockpit pack's screen with the view */
 static unsigned long ck_good_frame;     /* ... the game's frame then */
 extern unsigned long game_frame;
@@ -768,7 +1041,7 @@ static struct {
  * part over the 3D (hlp_draw); the view's picture in three: the world (ck_tex: the 3D and the
  * reticle over it), the frame's part (ckv_tex: see-through where the world shows) and the
  * targets' layer (ckb_tex, over the world, behind the parts: P126) */
-static SDL_Texture *ckf_target, *ckv_tex, *ckb_tex;
+static SDL_Texture *ckf_target;
 static void hlp_forget(void);
 static unsigned renderer_gen;           /* counts make_renderer: a new renderer can get the old one's
                                          * address (P130) */
@@ -822,6 +1095,9 @@ static uint32_t tc_px(uint32_t v, uint32_t a)
         g = g < 0 ? 0 : g > 255 ? 255 : g;
         b = b < 0 ? 0 : b > 255 ? 255 : b;
     }
+    if ((v & 0xFF000000u) == PORT_TC_GPU)   /* the card's clouds (gpuland_mix: alpha 248), this
+                                             * colour where the card has none */
+        a = 0xF8000000u;
     return a | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
 }
 /* P101: a picture's full colours follow the palette shown when it is not the one they were
@@ -929,11 +1205,8 @@ static void make_renderer(void)
     if (texture)
         SDL_DestroyTexture(texture);
     texture = NULL;
-    for (x = 0; x < PORT_S3D_SLOTS; x++) {
-        if (s3d_tex[x])
-            SDL_DestroyTexture(s3d_tex[x]);
-        s3d_tex[x] = NULL;
-    }
+    lay_drop();                         /* (a layout under way: its textures go with the renderer) */
+    banks_forget(1);
     if (s3d_target)
         SDL_DestroyTexture(s3d_target);
     s3d_target = NULL;
@@ -945,22 +1218,16 @@ static void make_renderer(void)
     menu_tex = NULL;
     if (ck_target)
         SDL_DestroyTexture(ck_target);
-    if (ck_tex)
-        SDL_DestroyTexture(ck_tex);
     if (ckp_tex)
         SDL_DestroyTexture(ckp_tex);
-    ck_target = ck_tex = ckp_tex = NULL;
+    ck_target = ckp_tex = NULL;
     ckp_made.ok = 0;
     /* P130: the layered helmet's textures too (the renderer takes its textures with it, and a
      * texture of the new one could get the old one's address: the helmet's hidden art was written
      * into a smaller texture, a crash on a switch of preset) */
     if (ckf_target)
         SDL_DestroyTexture(ckf_target);
-    if (ckv_tex)
-        SDL_DestroyTexture(ckv_tex);
-    if (ckb_tex)
-        SDL_DestroyTexture(ckb_tex);
-    ckf_target = ckv_tex = ckb_tex = NULL;
+    ckf_target = NULL;
     hlp_forget();
     renderer_gen++;
     for (x = 0; x < PORT_S3D_SLOTS; x++) {
@@ -1043,6 +1310,121 @@ static int cursor_tex(int *pcw, int *pch, int *phx, int *phy)
     return wide_cur_tex != NULL;
 }
 
+/* The game's pointer as the window's own (system) pointer: its bitmap a colour cursor at the
+ * picture's scale, so the system moves it with the mouse as the mouse moves, with no wait for the
+ * game's frames or the display's refreshes, and the game leaves it out of its picture (tncursor.c).
+ * Where the game holds its pointer back (its stencil, the driver's limits) the system's is put
+ * back there too (hw_cursor_held).  Not with mouselook (the pointer is the reticle in the view's
+ * middle, drawn by the game), over the options screen and the Mission Selector (they draw the
+ * game's pointer themselves), in movies, in lockstep runs (their frames are compared with the
+ * original's, pointer and all) or with FREEFALL_HW_CURSOR=0. */
+static struct {
+    const uint8_t *bits;
+    int w, h, type, color, hx, hy;
+    unsigned pal;
+    float sx, sy;
+} hw_made;
+static SDL_Cursor *hw_cur;
+void port_mouse_warp(int gx, int gy);   /* (below) */
+
+static void hw_cursor_update(void)
+{
+    static int off = -1;
+    const uint8_t *bits = NULL;
+    int cw = 0, ch = 0, row = 0, type = 0, hx = 0, hy = 0, color = 0, w = port_video.w, h = port_video.h, want;
+    float sx = 0, sy = 0;
+    if (off < 0)
+        off = SDL_getenv("FREEFALL_HW_CURSOR") && !strcmp(SDL_getenv("FREEFALL_HW_CURSOR"), "0");
+    want = !off && !port_lockstep && !ml_active && !port_options_open && !port_missions_open && !port_ms_fading &&
+           port_movies_open <= 0 && w > 0 && h > 0 && dst_rect.h > 0 && port_cursor_live() &&
+           port_cursor_get(&bits, &cw, &ch, &row, &type, &hx, &hy, &color) &&
+           (type == BMT_FLAT8_ || type == BMT_MONO_);
+    if (want) {
+        /* the game's pixels as shown: the screen at 4:3 (320 x 200 has tall pixels) */
+        sy = dst_rect.h / h;
+        sx = dst_rect.h * 4 / 3 / w;
+        if (!hw_cur || bits != hw_made.bits || cw != hw_made.w || ch != hw_made.h || type != hw_made.type ||
+            color != hw_made.color || hx != hw_made.hx || hy != hw_made.hy || disp32_serial != hw_made.pal ||
+            sx != hw_made.sx || sy != hw_made.sy) {
+            int W = (int)SDL_ceilf(cw * sx), H = (int)SDL_ceilf(ch * sy), X, Y;
+            SDL_Surface *s = W > 0 && H > 0 && W <= 512 && H <= 512 ? SDL_CreateSurface(W, H, SDL_PIXELFORMAT_ARGB8888) : NULL;
+            SDL_Cursor *c = NULL;
+            if (s) {
+                for (Y = 0; Y < H; Y++) {
+                    uint32_t *d = (uint32_t *)((uint8_t *)s->pixels + (size_t)Y * s->pitch);
+                    int y = (int)(Y / sy) < ch ? (int)(Y / sy) : ch - 1;
+                    for (X = 0; X < W; X++) {
+                        int x = (int)(X / sx) < cw ? (int)(X / sx) : cw - 1;
+                        int v = type == BMT_FLAT8_ ? bits[y * row + x] : (bits[y * row + x / 8] >> (7 - x % 8)) & 1 ? color : 0;
+                        d[X] = v ? 0xFF000000u | (disp32[v] & 0xFFFFFF) : 0;
+                    }
+                }
+                X = (int)(hx * sx + sx / 2);
+                Y = (int)(hy * sy + sy / 2);
+                c = SDL_CreateColorCursor(s, X < W ? X : W - 1, Y < H ? Y : H - 1);
+                SDL_DestroySurface(s);
+            }
+            if (!c) {                   /* (none: the game draws it, as before) */
+                want = 0;
+                hw_made.bits = NULL;
+            } else {
+                SDL_SetCursor(c);
+                if (hw_cur)
+                    SDL_DestroyCursor(hw_cur);
+                hw_cur = c;
+                hw_made.bits = bits;
+                hw_made.w = cw;
+                hw_made.h = ch;
+                hw_made.type = type;
+                hw_made.color = color;
+                hw_made.hx = hx;
+                hw_made.hy = hy;
+                hw_made.pal = disp32_serial;
+                hw_made.sx = sx;
+                hw_made.sy = sy;
+            }
+        }
+    }
+    if (want && !port_hw_cursor) {
+        int x, y;
+        static int told;
+        if (told++ < 3)
+            port_log("Hardware pointer: on (%dx%d game pixels at %.2f x %.2f)\n", cw, ch, sx, sy);
+        SDL_SetCursor(hw_cur);
+        SDL_ShowCursor();
+        port_hw_cursor = 1;
+        port_cursor_pos(&x, &y);        /* the game's pointer off its picture: drawn once more, now nowhere */
+        port_mouse_event(x, y, mouse_buttons, 2, 0);
+    } else if (!want && port_hw_cursor) {
+        int x, y;
+        port_hw_cursor = 0;
+        SDL_SetCursor(SDL_GetDefaultCursor());
+        if (!port_options_open && !port_missions_open)  /* (they show or hide it themselves) */
+            SDL_HideCursor();
+        if (!ml_active && port_cursor_live()) {         /* the game draws it again, where it is */
+            port_cursor_pos(&x, &y);
+            port_mouse_event(x, y, mouse_buttons, 2, 0);
+        }
+    }
+}
+
+/* after the game took the mouse at the game's pixel (gx, gy): where the game kept its pointer
+ * elsewhere (its stencil, the driver's limits), the system's pointer goes there too, as a DOS
+ * mouse stayed where the driver held it */
+static void hw_cursor_held(int gx, int gy)
+{
+    int x, y;
+    if (!port_hw_cursor || port_wide_ptr || port_wide_map || ck_dead || !port_cursor_live())
+        return;
+    port_cursor_pos(&x, &y);
+    if (x != gx || y != gy) {
+        static int told;
+        if (told++ < 5)
+            port_log("Hardware pointer: held at %d,%d by the game (the mouse at %d,%d)\n", x, y, gx, gy);
+        port_mouse_warp(x, y);
+    }
+}
+
 /* a side screen's map shows the game's pixel (gx, gy): its slot (0: none) */
 static int ckm_at(int gx, int gy)
 {
@@ -1083,6 +1465,11 @@ typedef struct {
     const int *lsv, *l1;
     int pitch, tpitch, hw, hh, kx, ky, paused, ir;
     int pack, E, cw, xh0, sw;           /* a cockpit pack's picture (ckp): the screen 1:1, E in */
+    uint32_t *cf, *cb;                  /* ... or (not NULL) their copies as last sent, hw a row: each row
+                                         * made apart (rowf, rowb: a thread's) and copied there when it
+                                         * differs, its dirty_f / dirty_b set (all of them: full) */
+    uint8_t *dirty_f, *dirty_b;
+    int full;
     void *pixf, *pixb;                  /* the layered helmet (ck_rows_one): the frame's part, the
                                          * targets' layer (pixels: the world) */
     int fpitch, bpitch;
@@ -1122,19 +1509,13 @@ static int covered(int b, const int *x0, const int *x1, int n)
 }
 
 /* the layered helmet: 1 and the colour if the HUD drew over the game's 3D in the pack's window at
- * (X, Y) of the view's picture (the reticle, a HUD display in the helmet's art) */
-static int hud_over_3d(const CkRows *rw, int X, int Y, uint8_t *out)
+ * the view's column b, the screen's column C, the view's row ly (screen row sy) (the reticle, a
+ * HUD display in the helmet's art) */
+static int hud_over_3d(const CkRows *rw, int b, int C, int ly, int sy, uint8_t *out)
 {
     const port_s3d_frame *f = rw->f;
-    int Xs = X, Ys = Y, ly, sy, b, C, gx;
+    int gx = C - rw->E;
     const uint8_t *scr;
-    if (Xs < 0 || Xs >= rw->hw || Ys < 0 || Ys >= rw->hh)
-        return 0;
-    ly = Ys / rw->ky;
-    sy = f->y + ly;
-    b = rw->l1[Xs];
-    C = rw->xh0 + Xs / rw->kx;
-    gx = C - rw->E;
     if (b < 0 || b >= f->w || C < 0 || C >= rw->cw || gx < 0 || gx >= rw->sw || !f->win[(size_t)ly * f->w + b] ||
         !ckp.win[(size_t)sy * rw->cw + C] ||
         (f->tip_x1 > f->tip_x0 && sy >= f->tip_y0 && sy <= f->tip_y1 && gx >= f->tip_x0 && gx <= f->tip_x1))
@@ -1145,6 +1526,76 @@ static int hud_over_3d(const CkRows *rw, int X, int Y, uint8_t *out)
         return 0;                       /* (nor a damaged piece of the 4:3 frame: its cracks, P95) */
     *out = scr[b];
     return 1;
+}
+
+/* the layered helmet's frame part and targets' layer as last sent to their textures (keyed by the
+ * texture: a new one is sent whole), and the rows made for them on each thread; most of their
+ * rows stay the same from frame to frame, and sending all of each picture was a fifth of the
+ * display's work (SDL's copy into its upload buffer) */
+typedef struct {
+    SDL_Texture *t;
+    uint32_t *px;
+    int w, h;
+} LayCopy;
+static LayCopy lay_copy[8];
+static unsigned lay_copy_next;
+static uint32_t ck_rowf[PORT_THREADS][4096 + 16], ck_rowb[PORT_THREADS][4096 + 16];
+static uint8_t ck_dirty_f[4096], ck_dirty_b[4096];
+
+/* t's copy (w x h); *fresh 1 when it is new (nothing of it sent yet) */
+static uint32_t *lay_copy_of(SDL_Texture *t, int w, int h, int *fresh)
+{
+    int i;
+    for (i = 0; i < 8; i++)
+        if (lay_copy[i].t == t && lay_copy[i].w == w && lay_copy[i].h == h && lay_copy[i].px) {
+            *fresh = 0;
+            return lay_copy[i].px;
+        }
+    i = (int)(lay_copy_next++ % 8);
+    free(lay_copy[i].px);
+    lay_copy[i].px = malloc((size_t)w * h * sizeof(uint32_t));
+    lay_copy[i].t = lay_copy[i].px ? t : NULL;
+    lay_copy[i].w = w;
+    lay_copy[i].h = h;
+    *fresh = 1;
+    return lay_copy[i].px;
+}
+
+/* a layer's rows that changed sent to its texture (as one rectangle from the first to the last) */
+static void lay_copy_send(SDL_Texture *t, const uint32_t *px, const uint8_t *dirty, int w, int h)
+{
+    int y0 = 0, y1 = h, y;
+    void *pixels;
+    int pitch;
+    while (y0 < h && !dirty[y0])
+        y0++;
+    while (y1 > y0 && !dirty[y1 - 1])
+        y1--;
+    if (y0 >= y1)
+        return;
+    {
+        SDL_Rect r = { 0, y0, w, y1 - y0 };
+        if (!SDL_LockTexture(t, &r, &pixels, &pitch))
+            return;
+        for (y = y0; y < y1; y++)
+            memcpy((uint8_t *)pixels + (size_t)(y - y0) * pitch, px + (size_t)y * w, (size_t)w * sizeof *px);
+        SDL_UnlockTexture(t);
+    }
+}
+
+/* the end of row Y of ck_rows_one made into the thread's rows: kept where it differs */
+static void ck_row_keep(const CkRows *rw, int Y, const uint32_t *df, const uint32_t *db)
+{
+    uint32_t *pf = rw->cf + (size_t)Y * rw->hw, *pb = rw->cb + (size_t)Y * rw->hw;
+    size_t n = (size_t)rw->hw * sizeof *df;
+    if (rw->full || memcmp(pf, df, n)) {
+        memcpy(pf, df, n);
+        rw->dirty_f[Y] = 1;
+    }
+    if (rw->full || memcmp(pb, db, n)) {
+        memcpy(pb, db, n);
+        rw->dirty_b[Y] = 1;
+    }
 }
 
 static void ck_rows(void *arg, int part, int thread)
@@ -1255,6 +1706,32 @@ static void ck_rows(void *arg, int part, int thread)
         }
         if ((s3d_aa || port_gl) && f->lab_n)     /* (GPU rendering: no weather over the label either) */
             label_alpha(f, Y, d);
+        if (rw->pixf) {
+            /* mouselook: what is not the 3D apart (pixf), still over it, and the 3D under it, so
+             * that the 3D turns between the game's frames (ml_late); the targets' brackets with the
+             * 3D, the stretched screen where the picture let it through */
+            uint32_t *o = (uint32_t *)((uint8_t *)rw->pixf + (size_t)Y * rw->fpitch);
+            for (X = 0; X < hw; X++) {
+                uint32_t w3 = GL_PICK(gm ? PORT_GL_K(gm[X], hi[X]) : 0, tc && tc[X] ? tc_px(tc_faded(tc[X], hi[X]), a3) : p3[hi[X]]);
+                uint32_t v = d[X];
+                int b = l1[X], gx;
+                if (v && !((v ^ w3) & 0xFFFFFFu)) {     /* the 3D (its alpha: the label's) */
+                    o[X] = 0;
+                    continue;
+                }
+                if (v && hud && hud[X / kx] && v == (0xFF000000u | disp32[hud[X / kx]]) &&
+                    !(hm && b >= 0 && b < f->w && hm[b])) {
+                    o[X] = 0;
+                    continue;
+                }
+                if (!v) {
+                    gx = rw->pack ? rw->xh0 + X / kx - rw->E : lsv[X] + f->x;
+                    v = gx >= 0 && gx < rw->sw ? 0xFF000000u | disp32[src[(size_t)sy * pitch + gx]] : 0xFF000000u;
+                }
+                o[X] = v;
+                d[X] = w3;
+            }
+        }
     }
 }
 
@@ -1264,15 +1741,19 @@ static void ck_rows(void *arg, int part, int thread)
  * helmet's art goes with its part instead).  The frame's part (pixf): the screen's
  * pixel wherever the frame is (the art's place, a help box, the HUD beside the view, the goggles'
  * screens, the side screens), see-through where the world shows.  The targets' layer (pixb). */
-/* the layered helmet's part at a pixel of the view's texture (sharp X of game column C, sharp row Yv
- * of game row gy): the picture's own pixel under it, not its game pixel's first.  A game pixel at
- * the art's edge is half art, half window; its window half went with the window and stayed still
- * while the part moved: a dot of the game's own art beside the console (owner) */
-static int ckp_part_at(const CkRows *rw, int gy, int C, int X, int Yv)
+/* the layered helmet's part at a pixel of the view's texture (sharp column xr of game column C,
+ * sharp row Yv of game row gy): the picture's own pixel under it, not its game pixel's first.  A
+ * game pixel at the art's edge is half art, half window; its window half went with the window and
+ * stayed still while the part moved: a dot of the game's own art beside the console (owner).
+ * The row's (ckp_part_row) at the sharp column (sxt: its pixel of the picture's, by xr) */
+static const uint8_t *ckp_part_row(const CkRows *rw, int gy, int Yv, int *sxt)
 {
-    int s = ckp.s, sx = (X % rw->kx) * s / rw->kx, sy = ((Yv % rw->ky) + rw->ky) % rw->ky * s / rw->ky;
-    return ckp.parts[(size_t)(gy * s + sy) * ckp.pw * s + (size_t)C * s + sx];
+    int s = ckp.s, sy = ((Yv % rw->ky) + rw->ky) % rw->ky * s / rw->ky, k;
+    for (k = 0; k < rw->kx; k++)
+        sxt[k] = k * s / rw->kx;
+    return ckp.parts + (size_t)(gy * s + sy) * ckp.pw * s;
 }
+#define CKP_PART(row, C, xr) ((row)[(size_t)(C) * ckp.s + sxt[xr]])
 
 static void ck_rows_one(void *arg, int part, int thread)
 {
@@ -1282,8 +1763,12 @@ static void ck_rows_one(void *arg, int part, int thread)
     const int *l1 = rw->l1;
     int pitch = rw->pitch, hw = rw->hw, hh = rw->hh, kx = rw->kx, ky = rw->ky, paused = rw->paused;
     int cw = rw->cw, sw = rw->sw, E = rw->E;
-    int y0 = part * 16, y1 = y0 + 16 < hh ? y0 + 16 : hh, X, Y, i;
-    (void)thread;
+    int y0 = part * 16, y1 = y0 + 16 < hh ? y0 + 16 : hh, X, Y, i, xq, xr;
+    int sxt[64];                        /* (ckp_part_row) */
+    if (kx > 64)
+        return;
+    if (thread < 0 || thread >= PORT_THREADS)
+        thread = 0;
     for (Y = y0; Y < y1; Y++) {
         int Yv = Y - rw->eyk, ly = Yv / ky, sy = f->y + ly;    /* (Yv: the view's row) */
         int tip = f->tip_x1 > f->tip_x0 && sy >= f->tip_y0 && sy <= f->tip_y1;
@@ -1298,28 +1783,34 @@ static void ck_rows_one(void *arg, int part, int thread)
         const uint16_t *gm = rw->glm ? rw->glm + (ptrdiff_t)Yv * hw : NULL;  /* the GPU ground (gpuland.c) */
         uint32_t a3 = p3[0] & 0xFF000000u;
         uint32_t *dw = (uint32_t *)((uint8_t *)rw->pixels + (size_t)Y * rw->tpitch);
-        uint32_t *df = (uint32_t *)((uint8_t *)rw->pixf + (size_t)Y * rw->fpitch);
-        uint32_t *db = (uint32_t *)((uint8_t *)rw->pixb + (size_t)Y * rw->bpitch);
+        uint32_t *df = rw->cf ? ck_rowf[thread] : (uint32_t *)((uint8_t *)rw->pixf + (size_t)Y * rw->fpitch);
+        uint32_t *db = rw->cf ? ck_rowb[thread] : (uint32_t *)((uint8_t *)rw->pixb + (size_t)Y * rw->bpitch);
         const port_s3d_frame *gr[PORT_S3D_SLOTS];
-        int ng = 0, j, cx0[3], cx1[3], nc = 0;
-        uint8_t hc;
+        int ng = 0, j, cx0[3], cx1[3], nc = 0, hb, hC, hr = 0, part_hud = 0, part_fr = 0;
+        uint8_t hcv = 0;
+        uint32_t c_db = 0, c_ret = 0, c_fr = 0, c_own = 0;
+        const port_s3d_frame *c_g = NULL;
+        const uint8_t *prow;                /* (ckp_part_row) */
         if (Yv < 0 || Yv >= f->h * ky) {     /* the layered helmet's rows more: the 3D, and in the
                                          * frame the screen's own pixels (what the HUD drew there,
                                          * e.g. the weapon's picture below the view: it moves with
                                          * its part; the pack's art goes over it, ckp_layer) */
             int gy = f->y + (Yv < 0 ? -((-Yv + ky - 1) / ky) : Yv / ky);
-            for (X = 0; X < hw; X++) {
-                int gx = rw->xh0 + X / kx - E, C = rw->xh0 + X / kx;
+            const uint8_t *prow = rw->lay && gy >= 0 && gy < rw->sh ? ckp_part_row(rw, gy, Yv, sxt) : NULL;
+            for (X = xq = xr = 0; X < hw; X++, xr = xr + 1 == kx ? (xq++, 0) : xr + 1) {    /* (xq, xr: X / kx, X % kx) */
+                int gx = rw->xh0 + xq - E, C = rw->xh0 + xq;
                 dw[X] = GL_PICK(gm ? PORT_GL_K(gm[X], hi[X]) : 0, tc && tc[X] ? tc_px(tc_faded(tc[X], hi[X]), a3) : p3[hi[X]]);
                 /* (only in the helmet's parts: in its window, the 3D) */
                 /* (and in the pack's holes where the screen is not the game's art: what the HUD
                  * drew there, the pirate's weapon box in the 320 x 200 cockpit above the view) */
                 df[X] = gx >= 0 && gx < sw && gy >= 0 && gy < rw->sh && C >= 0 && C < cw &&
-                        (!rw->lay || ckp_part_at(rw, gy, C, X, Yv) ||
+                        (!rw->lay || CKP_PART(prow, C, xr) ||
                          (ckp.win[(size_t)gy * cw + C] && src[(size_t)gy * pitch + gx] != ckp.art[(size_t)gy * sw + gx]))
                             ? 0xFF000000u | disp32[src[(size_t)gy * pitch + gx]] : 0;
                 db[X] = 0;
             }
+            if (rw->cf)
+                ck_row_keep(rw, Y, df, db);
             continue;
         }
         for (i = 0; i < f->cov_n; i++)  /* the goggles' screens on this row: the HUD's there */
@@ -1330,60 +1821,77 @@ static void ck_rows_one(void *arg, int part, int thread)
         for (i = 1; i < PORT_S3D_SLOTS; i++)    /* the side screens on this row */
             if (sv[i] && sy >= sv[i]->y && sy < sv[i]->y + sv[i]->h)
                 gr[ng++] = sv[i];
-        for (X = 0; X < hw; X++) {
-            int b = l1[X], C = rw->xh0 + X / kx, gx = C - E;
-            int on = gx >= 0 && gx < sw, inv = b >= 0 && b < f->w, inc = C >= 0 && C < cw;
-            const port_s3d_frame *g = NULL;
-            uint32_t w3 = GL_PICK(gm ? PORT_GL_K(gm[X], hi[X]) : 0, tc && tc[X] ? tc_px(tc_faded(tc[X], hi[X]), a3) : p3[hi[X]]), fr = 0;
-            db[X] = hud && hud[X / kx] && !(hm && inv && hm[b]) ? 0xFF000000u | disp32[hud[X / kx]] : 0;
-            if (hud_over_3d(rw, X, Yv, &hc)) {
-                if (rw->lay && inc && sy >= 0 && sy < rw->sh &&
-                    ckp_part_at(rw, sy, C, X, Yv)) {
-                    df[X] = 0xFF000000u | disp32[hc];   /* a HUD display in the helmet's art (the
-                                                         * number beside the health bar): it moves
-                                                         * with its part */
-                    dw[X] = w3;
-                    db[X] = 0;
-                    continue;
+        prow = rw->lay && sy >= 0 && sy < rw->sh ? ckp_part_row(rw, sy, Yv, sxt) : NULL;
+        hb = hC = -0x7FFFFFFF;
+        for (X = xq = xr = 0; X < hw; X++, xr = xr + 1 == kx ? (xq++, 0) : xr + 1) {
+            int b = l1[X], C = rw->xh0 + xq;
+            uint32_t fr;
+            dw[X] = GL_PICK(gm ? PORT_GL_K(gm[X], hi[X]) : 0, tc && tc[X] ? tc_px(tc_faded(tc[X], hi[X]), a3) : p3[hi[X]]);
+            if (b != hb || C != hC) {   /* the game's pixel's choices: the same for all its sharp
+                                         * columns (the same view's column b and screen's column C),
+                                         * made once; only what goes by the pack's own pixel under
+                                         * each (CKP_PART) and a side screen's sharp 3D are each's */
+                int gx = C - E, on = gx >= 0 && gx < sw, inv = b >= 0 && b < f->w, inc = C >= 0 && C < cw;
+                int in_sh = rw->lay && inc && sy >= 0 && sy < rw->sh;
+                hb = b;
+                hC = C;
+                hr = hud_over_3d(rw, b, C, ly, sy, &hcv);
+                c_db = hud && hud[xq] && !(hm && inv && hm[b]) ? 0xFF000000u | disp32[hud[xq]] : 0;
+                /* a HUD display in the helmet's art (the number beside the health bar) moves with
+                 * its part; else the reticle: in the frame's window (still), over the 3D, so that
+                 * the world turns under it between the game's frames (ml_late) */
+                part_hud = hr && in_sh;
+                c_ret = hr ? 0xFF000000u | disp32[hcv] : 0;
+                c_g = NULL;
+                c_fr = c_own = 0;
+                part_fr = 0;
+                for (j = 0; j < ng && !c_g; j++)
+                    if (b + f->x >= gr[j]->x && b + f->x < gr[j]->x + gr[j]->w)
+                        c_g = gr[j];
+                if (c_g)
+                    ;
+                else if ((nc && inv && covered(b, cx0, cx1, nc)) || (hm && inv && hm[b]))
+                    c_fr = 0xFF000000u | disp32[scr[b]];        /* a goggles' screen, a HUD picture */
+                else {
+                    int dm = on && ckp.marks && ckp.marks[(size_t)sy * sw + gx] && inc &&
+                             ckp.win[(size_t)sy * cw + C] && !(tip && gx >= f->tip_x0 && gx <= f->tip_x1);
+                    if (!dm && (!inc || !ckp.win[(size_t)sy * cw + C] || (tip && gx >= f->tip_x0 && gx <= f->tip_x1) ||
+                        (on && !inv && src[(size_t)sy * pitch + gx] != ckp.art[(size_t)sy * sw + gx]) ||
+                        (inv && !ckp.art[(size_t)sy * sw + f->x + b] && (!win[b] || (win[b] == 2 && scr[b] != low[b]))))) {
+                        c_fr = on ? 0xFF000000u | disp32[src[(size_t)sy * pitch + gx]] : 0xFF000000u;
+                        part_fr = in_sh;        /* (the window's half of an edge pixel: see ckp_part_row) */
+                    } else if (!dm && inv && !win[b] && scr[b] != low[b] && scr[b] != ckp.art[(size_t)sy * sw + f->x + b])
+                        /* what the HUD drew beside the window, over the game's 3D in the view's
+                         * rectangle (as without the layered helmet): the pirate's weapon box in the
+                         * 320 x 200 cockpit, whose rows are the view's there; with the frame's part */
+                        c_own = 0xFF000000u | disp32[scr[b]];
                 }
-                w3 = 0xFF000000u | disp32[hc];          /* the reticle, with the 3D */
             }
-            for (j = 0; j < ng && !g; j++)
-                if (b + f->x >= gr[j]->x && b + f->x < gr[j]->x + gr[j]->w)
-                    g = gr[j];
-            if (g) {                    /* a side screen: its sharp 3D, or what the HUD drew over it */
-                int gl = b + f->x - g->x, gy = sy - g->y;
-                uint8_t gs = g->scr && !paused ? g->scr[(size_t)gy * g->w + gl] : scr[b];
-                if (gs != g->low[(size_t)gy * g->w + gl])
+            db[X] = c_db;
+            if (part_hud && CKP_PART(prow, C, xr)) {
+                df[X] = c_ret;
+                db[X] = 0;
+                continue;
+            }
+            if (c_g) {                  /* a side screen: its sharp 3D, or what the HUD drew over it */
+                int gl = b + f->x - c_g->x, gy = sy - c_g->y;
+                uint8_t gs = c_g->scr && !paused ? c_g->scr[(size_t)gy * c_g->w + gl] : scr[b];
+                if (gs != c_g->low[(size_t)gy * c_g->w + gl])
                     fr = 0xFF000000u | disp32[gs];
                 else
-                    fr = 0xFF000000u | (s3d_aa && !g->map ? disp3d : disp32)[g->high[(size_t)(gy * ky + Yv % ky) *
-                                                                             g->w * kx + gl * kx + X % kx]];
-            } else if ((nc && inv && covered(b, cx0, cx1, nc)) || (hm && inv && hm[b]))
-                fr = 0xFF000000u | disp32[scr[b]];      /* a goggles' screen, a HUD picture */
-            else {
-                int dm = on && ckp.marks && ckp.marks[(size_t)sy * sw + gx] && inc &&
-                         ckp.win[(size_t)sy * cw + C] && !(tip && gx >= f->tip_x0 && gx <= f->tip_x1);
-                if (!dm && (!inc || !ckp.win[(size_t)sy * cw + C] || (tip && gx >= f->tip_x0 && gx <= f->tip_x1) ||
-                    (on && !inv && src[(size_t)sy * pitch + gx] != ckp.art[(size_t)sy * sw + gx]) ||
-                    (inv && !ckp.art[(size_t)sy * sw + f->x + b] && (!win[b] || (win[b] == 2 && scr[b] != low[b])))))
-                    fr = on ? 0xFF000000u | disp32[src[(size_t)sy * pitch + gx]] : 0xFF000000u;
-                else if (!dm && inv && !win[b] && scr[b] != low[b] && scr[b] != ckp.art[(size_t)sy * sw + f->x + b]) {
-                    /* what the HUD drew beside the window, over the game's 3D in the view's
-                     * rectangle (as without the layered helmet): the pirate's weapon box in the
-                     * 320 x 200 cockpit, whose rows are the view's there; with the frame's part */
-                    df[X] = 0xFF000000u | disp32[scr[b]];
-                    dw[X] = w3;
-                    continue;
-                }
-                if (fr && rw->lay && inc && sy >= 0 && sy < rw->sh && !ckp_part_at(rw, sy, C, X, Yv))
-                    fr = 0;             /* (the window's half of an edge pixel: see ckp_part_at) */
-            }
-            dw[X] = w3;
-            df[X] = fr;
+                    fr = 0xFF000000u | (s3d_aa && !c_g->map ? disp3d : disp32)[c_g->high[(size_t)(gy * ky + Yv % ky) *
+                                                                                 c_g->w * kx + gl * kx + xr]];
+            } else if (c_own) {
+                df[X] = c_own;
+                continue;
+            } else
+                fr = part_fr && !CKP_PART(prow, C, xr) ? 0 : c_fr;
+            df[X] = fr ? fr : c_ret;
         }
         if ((s3d_aa || port_gl) && f->lab_n)     /* (GPU rendering: no weather over the label either) */
             label_alpha(f, Yv, dw);
+        if (rw->cf)
+            ck_row_keep(rw, Y, df, db);
     }
 }
 
@@ -1517,6 +2025,12 @@ typedef struct {
     int pitch, tpitch, w, h, E, cw, s, xh0, paused;
     double hit;                         /* the hit's static: 1 full */
     uint32_t seed;
+    /* pixels: the picture's copy (lay_copy_of); not full: only the rows whose screen row changed
+     * (rowchg) or that the frame's view, its popup touch (fy0 .. fy1 - 1) are made, each noted in
+     * dirty (the game's rows) */
+    const uint8_t *rowchg;
+    uint8_t *dirty;
+    int full, fy0, fy1;
 } CkpRows;
 
 static uint32_t hl_hash(uint32_t a, uint32_t b, uint32_t c)
@@ -1539,6 +2053,9 @@ static void ckp_rows(void *arg, int part, int thread)
     (void)thread;
     for (Y = y0; Y < y1; Y++) {
         const uint8_t *sr = rw->src + (size_t)Y * rw->pitch, *o = ckp.art + (size_t)Y * w;
+        if (!rw->full && !rw->rowchg[Y] && (Y < rw->fy0 || Y >= rw->fy1))
+            continue;                   /* (as made last time) */
+        rw->dirty[Y] = 1;
         const uint8_t *mk = ckp.marks ? ckp.marks + (size_t)Y * w : NULL, *pw = ckp.win + (size_t)Y * cw;
         const uint8_t *hud = NULL, *vw = NULL, *vs = NULL, *vl = NULL, *hm = NULL;
         int hud_w = 0, tip = 0, vx = f ? f->x : 0, stat[2] = { 0, 0 }, ng = 0, gx0[3], gx1[3];
@@ -1611,7 +2128,8 @@ static void ckp_rows(void *arg, int part, int thread)
 static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3d_frame *f, int E,
                       int tw, int th)
 {
-    int cw = ckp.pw, s = ckp.s, y, same, xh0 = f ? ck.xh0 : 0, TW = cw * s;
+    int cw = ckp.pw, s = ckp.s, y, same, part_ok, xh0 = f ? ck.xh0 : 0, TW = cw * s;
+    static uint8_t ckp_rowchg[2048], ckp_dirty[2048];   /* the screen's rows changed, the rows made */
     double hit = 0;
     unsigned fs = f ? f->serial : 0;
     SDL_FRect r = { 0, 0, (float)tw, (float)th };
@@ -1641,21 +2159,43 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
         ckp_th = h * s;
         ckp_made.ok = 0;
     }
-    same = ckp_made.ok && ckp_made.serial == ckp.serial && ckp_made.pal == disp32_serial &&
-           ckp_made.f == fs && ckp_made.xh0 == xh0 &&
-           hit <= 0 && ckp_made.hit <= 0;
-    for (y = 0; y < h; y++)             /* the screen as last time? (and keep it) */
-        if (memcmp(ckp_scr + (size_t)y * w, src + (size_t)y * pitch, w)) {
+    /* all of it made again, or only the rows that changed (with the frame: its view's) */
+    part_ok = ckp_made.ok && ckp_made.serial == ckp.serial && ckp_made.pal == disp32_serial &&
+              ckp_made.xh0 == xh0 && hit <= 0 && ckp_made.hit <= 0 && h <= 2048;
+    same = part_ok && ckp_made.f == fs;
+    for (y = 0; y < h; y++) {           /* the screen as last time? (and keep it) */
+        int chg = memcmp(ckp_scr + (size_t)y * w, src + (size_t)y * pitch, w) != 0;
+        if (y < 2048)
+            ckp_rowchg[y] = (uint8_t)chg;
+        if (chg) {
             memcpy(ckp_scr + (size_t)y * w, src + (size_t)y * pitch, w);
             same = 0;
         }
+    }
     if (!same) {
         void *pixels;
-        int tpitch;
-        if (!SDL_LockTexture(ckp_tex, NULL, &pixels, &tpitch))
+        int tpitch, fresh = 1;
+        uint32_t *cp = h * s <= 4096 && h <= 2048 ? lay_copy_of(ckp_tex, TW, h * s, &fresh) : NULL;
+        if (cp) {                       /* made into its copy; the rows that changed sent */
+            pixels = cp;
+            tpitch = TW * 4;
+            memset(ckp_dirty, 0, (size_t)h);
+        } else if (!SDL_LockTexture(ckp_tex, NULL, &pixels, &tpitch))
             return;
         {
             CkpRows c;
+            c.full = !cp || fresh || !part_ok;
+            c.rowchg = ckp_rowchg;
+            c.dirty = ckp_dirty;
+            c.fy0 = c.fy1 = 0;
+            if (f) {                    /* the frame's rows: its view's, its popup's */
+                c.fy0 = f->y;
+                c.fy1 = f->y + f->h;
+                if (f->tip_x1 > f->tip_x0) {
+                    c.fy0 = f->tip_y0 < c.fy0 ? f->tip_y0 : c.fy0;
+                    c.fy1 = f->tip_y1 + 1 > c.fy1 ? f->tip_y1 + 1 : c.fy1;
+                }
+            }
             c.src = src;
             c.f = f;
             c.pixels = pixels;
@@ -1672,7 +2212,13 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
             c.seed = hl_rand();
             port_parallel_display(ckp_rows, &c, (h + 15) / 16);
         }
-        SDL_UnlockTexture(ckp_tex);
+        if (cp) {
+            static uint8_t rows[4096];  /* (the picture's rows: s a game row) */
+            for (y = 0; y < h * s; y++)
+                rows[y] = ckp_dirty[y / s];
+            lay_copy_send(ckp_tex, cp, rows, TW, h * s);
+        } else
+            SDL_UnlockTexture(ckp_tex);
         ckp_made.ok = 1;
         ckp_made.serial = ckp.serial;
         ckp_made.pal = disp32_serial;
@@ -2087,6 +2633,33 @@ static void hlp_draw(SDL_Texture *frame, int tw, int th, int rows)
     }
 }
 
+/* the main view's picture over the stretched screen at vr (not the layered helmet's): made with
+ * what is not the 3D apart (ck_split), the 3D turned by the mouse since its frame (ml_late), in vr
+ * (the world as it was where it leaves the edge), the rest over it, still */
+static void ck_world(const port_s3d_frame *f, const SDL_FRect *vr, int Kx, int kx, int Ky, int ky)
+{
+    float mdx = 0, mdy = 0;
+    if (ck_split && ckv_tex) {
+        SDL_FRect wr = *vr;
+        SDL_Rect clip = { (int)vr->x, (int)vr->y, (int)vr->w, (int)vr->h };
+        if (ml_late(f, &mdx, &mdy)) {
+            wr.x += mdx * Kx / kx;
+            wr.y += mdy * Ky / ky;
+            ml_late_us = port_now_us();
+        }
+        SDL_SetRenderClipRect(renderer, &clip);
+        if (mdx || mdy)
+            draw_keyed(ck_tex, vr, ck_keyed, 0, 1, 1);
+        draw_keyed(ck_tex, &wr, ck_keyed, 0, 1, 1);
+        SDL_SetRenderClipRect(renderer, NULL);
+        SDL_SetTextureBlendMode(ckv_tex, SDL_BLENDMODE_BLEND);
+        SDL_RenderTexture(renderer, ckv_tex, NULL, vr);
+    } else
+        draw_keyed(ck_tex, vr, ck_keyed, 0, 1, 1);
+    ml_late_dx = mdx;
+    ml_late_dy = mdy;
+}
+
 /* Widescreen, the mission's screen (cockpit or goggles): the screen (base: kx x ky its size, the
  * side screens' views in it) stretched evenly to the window's shape, cw = w + 2 E of the game's
  * columns, then the main view's wide picture f (NULL: none) behind the stretched window: where
@@ -2192,12 +2765,14 @@ static SDL_Texture *ck_compose(int w, int h, int pitch, const uint8_t *src, cons
     ck.pack = ckp_on;
     ck.pe = E;
     if (f && f->ex / kx > 0 && f->w * kx + 2 * f->ex <= 4096) {
-        int hw = f->w * kx + 2 * f->ex, hh = (f->h + 2 * f->ey) * ky, fe = f->ex / kx, X, Y, tpitch, i, same = 1;
+        int hw = f->w * kx + 2 * f->ex, hh = (f->h + 2 * f->ey) * ky, fe = f->ex / kx, X, Y, tpitch, i, same = 1, split;
         int paused = port_game_paused();      /* the screen as it is (sharp3d_compose) */
         const port_s3d_frame *sv[PORT_S3D_SLOTS] = { NULL };
         double cu = ckp_on ? f->x + E + f->w / 2.0 : (f->x + f->w / 2.0) * cw / w;
         unsigned pk = ckp_on ? ckp.serial ^ (one ? 0x80000000u : 0) : 0;
         void *pixels, *pixf = NULL, *pixb = NULL;
+        uint32_t *cpf = NULL, *cpb = NULL;     /* the layered helmet's two layers' copies (lay_copy_of) */
+        int cp_full = 0;
         int fpitch = 0, bpitch = 0;
         ck.fx = f->x;
         ck.fy = f->y;
@@ -2243,6 +2818,16 @@ static SDL_Texture *ck_compose(int w, int h, int pitch, const uint8_t *src, cons
         if (one && (!ckv_tex || !ckb_tex))
             one = lay = 0;            /* (no room: still; the frame was begun in ckf_target, so the view
                                  * goes there, and that over the target below) */
+        /* mouselook (not the layered helmet): what is not the 3D apart, in ckv_tex (ck_world) */
+        split = !one && port_mouselook && !port_lockstep && ck_tex && port_ml_late_wanted();
+        if (split && !ckv_tex) {
+            ckv_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, hw, hh);
+            if (ckv_tex)
+                SDL_SetTextureScaleMode(ckv_tex, SDL_SCALEMODE_NEAREST);
+            ck_made.serial = 0;
+        }
+        if (!ckv_tex)
+            split = 0;
         for (i = 1; i < PORT_S3D_SLOTS; i++) {  /* the side screens inside the view */
             const port_s3d_frame *g = side ? side[i] : NULL;
             if (g && g->ex == 0 && g->x >= f->x && g->y >= f->y && g->x + g->w <= f->x + f->w &&
@@ -2252,14 +2837,15 @@ static SDL_Texture *ck_compose(int w, int h, int pitch, const uint8_t *src, cons
         }
         if (ck_tex && f->scr && !paused && f->serial == ck_made.serial && disp32_serial == ck_made.pal &&
             ck.xh0 == ck_made.xh0 && cw == ck_made.cw && pk == ck_made.pack && same &&
-            ck_keyed == (port_gl == 1 && port_gl_mask(f->gl, 0) != NULL)) {
+            ck_keyed == (port_gl == 1 && gl_mask(f->gl, 0) != NULL) && (one || ck_split == split)) {
             /* the same picture as last time */
-            if (one)
+            if (one) {
+                SDL_SetTextureBlendMode(ckv_tex, SDL_BLENDMODE_NONE);
                 SDL_RenderTexture(renderer, ckv_tex, NULL, &vr);
-            else {
+            } else {
                 SDL_SetTextureBlendMode(ck_tex, s3d_aa ? aa_blend() : SDL_BLENDMODE_BLEND);
                 pt_start(PT_CKK);
-                draw_keyed(ck_tex, &vr, ck_keyed, 0, 1, 1);
+                ck_world(f, &vr, Kx, kx, Ky, ky);
                 pt_stop(PT_CKK);
             }
             ck.view = 1;
@@ -2271,15 +2857,28 @@ static SDL_Texture *ck_compose(int w, int h, int pitch, const uint8_t *src, cons
             lsv[X] = ckp_on ? X / kx - fe : (int)SDL_floor(U * w / cw) - f->x;
             l1[X] = X / kx - fe;
         }
-        if (one && (!SDL_LockTexture(ckv_tex, NULL, &pixf, &fpitch) ||
+        if (one && lay_mode != LAY_START && hw <= 4096 && hh <= 4096) {     /* their copies (lay_copy_of) */
+            int nf, nb;
+            cpf = lay_copy_of(ckv_tex, hw, hh, &nf);
+            cpb = lay_copy_of(ckb_tex, hw, hh, &nb);
+            cp_full = nf || nb;
+            if (!cpf || !cpb)
+                cpf = cpb = NULL;
+        }
+        if (one && !cpf && (!SDL_LockTexture(ckv_tex, NULL, &pixf, &fpitch) ||
                     !SDL_LockTexture(ckb_tex, NULL, &pixb, &bpitch))) {
             if (pixf)
                 SDL_UnlockTexture(ckv_tex);
             pixf = NULL;
         }
+        if (split && !SDL_LockTexture(ckv_tex, NULL, &pixf, &fpitch)) {
+            pixf = NULL;
+            split = 0;
+        }
+        ck_split = split;
         pt_stop(PT_PRE);
         pt_start(PT_LOCK);
-        int locked = ck_tex && (!one || pixf) && SDL_LockTexture(ck_tex, NULL, &pixels, &tpitch);
+        int locked = ck_tex && (!one || pixf || cpf) && SDL_LockTexture(ck_tex, NULL, &pixels, &tpitch);
         pt_stop(PT_LOCK);
         if (locked) {
             {
@@ -2310,9 +2909,43 @@ static SDL_Texture *ck_compose(int w, int h, int pitch, const uint8_t *src, cons
                 c.eyk = f->ey * ky;
                 c.sh = h;
                 c.lay = lay && ckp.parts;
-                c.glm = port_gl == 1 ? port_gl_mask(f->gl, f->ey * ky) : NULL;
+                c.glm = port_gl == 1 ? gl_mask(f->gl, f->ey * ky) : NULL;
+                c.cf = cpf;
+                c.cb = cpb;
+                c.full = cp_full;
+                c.dirty_f = ck_dirty_f;
+                c.dirty_b = ck_dirty_b;
+                if (cpf) {
+                    memset(ck_dirty_f, 0, (size_t)hh);
+                    memset(ck_dirty_b, 0, (size_t)hh);
+                }
                 ck_keyed = c.glm != NULL;
                 tc_prep(f);
+                if (lay_mode == LAY_START) {    /* the layout workers fill them ("Laying out") */
+                    static CkRows lc;
+                    static int llsv[4096 + 16], ll1[4096 + 16];
+                    SDL_memcpy(llsv, lsv, (size_t)hw * sizeof *lsv);
+                    SDL_memcpy(ll1, l1, (size_t)hw * sizeof *l1);
+                    lc = c;
+                    lc.lsv = llsv;
+                    lc.l1 = ll1;
+                    if (port_async_add(one ? ck_rows_one : ck_rows, &lc, (hh + 15) / 16)) {
+                        lay_lock(ck_tex);
+                        if (one || split)
+                            lay_lock(ckv_tex);
+                        if (one)
+                            lay_lock(ckb_tex);
+                        ck_made.serial = f->serial;
+                        ck_made.pal = disp32_serial;
+                        for (i = 0; i < PORT_S3D_SLOTS; i++)
+                            ck_made.side[i] = sv[i] ? sv[i]->serial : 0;
+                        ck_made.xh0 = ck.xh0;
+                        ck_made.cw = cw;
+                        ck_made.pack = pk;
+                        SDL_SetRenderTarget(renderer, NULL);
+                        return NULL;            /* (nothing drawn at the start) */
+                    }
+                }
                 pt_start(PT_ROWS);
                 port_parallel_display(one ? ck_rows_one : ck_rows, &c, (hh + 15) / 16);
                 pt_stop(PT_ROWS);
@@ -2320,9 +2953,14 @@ static SDL_Texture *ck_compose(int w, int h, int pitch, const uint8_t *src, cons
             pt_start(PT_UNLOCK);
             SDL_UnlockTexture(ck_tex);
             pt_stop(PT_UNLOCK);
-            if (one) {
-                SDL_UnlockTexture(ckv_tex);
-                SDL_UnlockTexture(ckb_tex);
+            if (cpf) {                  /* the two layers' rows that changed */
+                lay_copy_send(ckv_tex, cpf, ck_dirty_f, hw, hh);
+                lay_copy_send(ckb_tex, cpb, ck_dirty_b, hw, hh);
+            } else {
+                if (one || split)
+                    SDL_UnlockTexture(ckv_tex);
+                if (one)
+                    SDL_UnlockTexture(ckb_tex);
             }
             ck_made.serial = f->serial;
             ck_made.pal = disp32_serial;
@@ -2331,12 +2969,13 @@ static SDL_Texture *ck_compose(int w, int h, int pitch, const uint8_t *src, cons
             ck_made.xh0 = ck.xh0;
             ck_made.cw = cw;
             ck_made.pack = pk;
-            if (one)
+            if (one) {
+                SDL_SetTextureBlendMode(ckv_tex, SDL_BLENDMODE_NONE);
                 SDL_RenderTexture(renderer, ckv_tex, NULL, &vr);
-            else {
+            } else {
                 SDL_SetTextureBlendMode(ck_tex, s3d_aa ? aa_blend() : SDL_BLENDMODE_BLEND);
                 pt_start(PT_CKK);
-                draw_keyed(ck_tex, &vr, ck_keyed, 0, 1, 1);
+                ck_world(f, &vr, Kx, kx, Ky, ky);
                 pt_stop(PT_CKK);
             }
             ck.view = 1;
@@ -2416,18 +3055,30 @@ pointer:
     pt_start(PT_LAYER);
     if (one || fin) {                   /* the layered helmet: the world, the targets' layer over it,
                                          * the frame's parts over all */
-        SDL_FRect fr = { 0, 0, (float)tw, (float)th };
+        SDL_FRect fr = { 0, 0, (float)tw, (float)th }, wr = vr;
+        float mdx = 0, mdy = 0;
         SDL_SetRenderTarget(renderer, ck_target);
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderClear(renderer);
+        if (one && ck.view && ml_late(f, &mdx, &mdy)) {
+            /* the world turned by the mouse since its frame (ml_late), the frame and the reticle
+             * in it still; where it leaves the window's edge, the world as it was */
+            wr.x += mdx * Kx / kx;
+            wr.y += mdy * Ky / ky;
+            ml_late_us = port_now_us();
+        }
+        ml_late_dx = mdx;
+        ml_late_dy = mdy;
         if (one && ck.view) {
             SDL_SetTextureBlendMode(ck_tex, s3d_aa ? aa_blend() : SDL_BLENDMODE_BLEND);
-            draw_keyed(ck_tex, &vr, ck_keyed, 0, 1, 1);
+            if (mdx || mdy)
+                draw_keyed(ck_tex, &vr, ck_keyed, 0, 1, 1);
+            draw_keyed(ck_tex, &wr, ck_keyed, 0, 1, 1);
         }
         /* (the targets' brackets and labels behind the helmet: its parts and the art under them
          * go over them, as over the 3D; owner, P126) */
         if (one && ck.view)
-            SDL_RenderTexture(renderer, ckb_tex, NULL, &vr);
+            SDL_RenderTexture(renderer, ckb_tex, NULL, &wr);
         pt_start(PT_HDRAW);
         if (lay)
             hlp_draw(ckf_target, tw, th, h);
@@ -2436,7 +3087,7 @@ pointer:
         pt_stop(PT_HDRAW);
     }
     pt_stop(PT_LAYER);
-    if (port_now_us() - ck_cur_seen < 150000 && cursor_tex(&cwid, &chei, &hx, &hy)) {
+    if (!port_hw_cursor && port_now_us() - ck_cur_seen < 150000 && cursor_tex(&cwid, &chei, &hx, &hy)) {
         int px, py, inview = 0;         /* the game's pointer, or the real one beyond its picture */
         float U;
         if (ck_dead && ck.pack) {       /* over a cockpit pack's art beside the screen */
@@ -2476,6 +3127,9 @@ typedef struct {
     void *pixels;
     int pitch, tpitch, hw, hh, kx, ky, paused, ir, nomask, cx0, cy0, cx1, cy1;
     const uint16_t *glm;                /* the GPU ground's mask, as high (gpuland.c); NULL none */
+    void *hud;                          /* NULL, or the HUD over the view apart (hpitch a row): there
+                                         * the picture has the 3D under it (ml_late turns the 3D) */
+    int hpitch;
 } S3dRows;
 
 static void s3d_rows(void *arg, int part, int thread)
@@ -2507,7 +3161,10 @@ static void s3d_rows(void *arg, int part, int thread)
         const uint32_t *tc = f->tc && f->tc_rows[Y] && !rw->ir ? f->tc + (size_t)Y * hw : NULL;
         uint32_t a3 = p3[0] & 0xFF000000u;
         uint32_t *d = (uint32_t *)((uint8_t *)pixels + (size_t)Y * tpitch), *d0 = d;
+        uint32_t *hp = rw->hud ? (uint32_t *)((uint8_t *)rw->hud + (size_t)Y * rw->hpitch) : NULL;
         int lx, k;
+        if (hp)
+            SDL_memset(hp, 0, (size_t)hw * 4);
         for (k = 0; k < f->ex; k++, hi++, tc = tc ? tc + 1 : NULL)  /* widescreen: the sides as drawn */
             *d++ = GL_PICK(GLK(hi), tc && *tc ? tc_px(tc_faded(*tc, *hi), a3) : p3[*hi]);
         for (lx = 0; lx < f->w; lx++) {
@@ -2515,7 +3172,13 @@ static void s3d_rows(void *arg, int part, int thread)
              * frame's since); the screen itself under the pointer, which the game draws
              * onto it */
             uint8_t sv = (lx >= c0 && lx < c1) || (lx >= p0 && lx < p1) ? scr[lx] : fscr[lx];
-            if ((sv != low[lx] || (hm && hm[lx])) && !s3d_nomask) {     /* the HUD drew here */
+            if ((sv != low[lx] || (hm && hm[lx])) && !s3d_nomask && hp) {
+                /* the HUD drew here: apart, still over the world; the 3D under it */
+                for (k = 0; k < kx; k++, hi++, tc = tc ? tc + 1 : NULL) {
+                    hp[d - d0] = 0xFF000000u | disp32[sv];
+                    *d++ = GL_PICK(GLK(hi), tc && *tc ? tc_px(tc_faded(*tc, *hi), a3) : p3[*hi]);
+                }
+            } else if ((sv != low[lx] || (hm && hm[lx])) && !s3d_nomask) {     /* the HUD drew here */
                 uint32_t c = disp32[sv];
                 for (k = 0; k < kx; k++)
                     *d++ = c;
@@ -2572,29 +3235,22 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
     static int s3d_gl;                  /* the pictures' format: with alpha for the GPU ground's mark */
     if (!port_gl != !s3d_gl) {
         s3d_gl = port_gl;
-        for (i = 0; i < PORT_S3D_SLOTS; i++) {
-            if (s3d_tex[i])
-                SDL_DestroyTexture(s3d_tex[i]);
-            s3d_tex[i] = NULL;
-        }
+        lay_drop();                     /* (both banks' pictures: a layout under way's too) */
+        banks_forget(1);
     }
     if ((port_screen_fxaa_wanted() && renderer_gpu) != s3d_aa) {
         /* "Anti-aliasing" on or off: the pictures again, with or without the 3D's mark */
         s3d_aa = !s3d_aa;
-        for (i = 0; i < PORT_S3D_SLOTS; i++) {
-            if (s3d_tex[i])
-                SDL_DestroyTexture(s3d_tex[i]);
-            s3d_tex[i] = NULL;
-        }
+        lay_drop();
+        banks_forget(1);
         if (s3d_target)
             SDL_DestroyTexture(s3d_target);
         if (ck_target)
             SDL_DestroyTexture(ck_target);
         s3d_target = ck_target = NULL;
-        ck_made.serial = 0;
     }
     for (i = 0; i < PORT_S3D_SLOTS; i++) {
-        const port_s3d_frame *f = port_s3d_take(i);
+        const port_s3d_frame *f = s3d_frame(i);
         if (f && (f->scr_w != w || f->scr_h != h || f->x + f->w > w || f->y + f->h > h))
             f = NULL;
         /* made before a switch of cockpit and goggles: with the screen that went with it still up
@@ -2613,7 +3269,9 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
         n += f != NULL;
     }
     pt_start(PT_GL);
-    if (port_gl == 1 && fs[0])          /* the GPU ground (gpuland.c): drawn for this very picture */
+    /* the GPU ground (gpuland.c): drawn for this very picture (at the end of its layout: until
+     * then the window shows the one before, with its own) */
+    if (port_gl == 1 && fs[0] && lay_mode != LAY_START)
         port_gl_render(renderer, fs[0]->gl, disp32);
     pt_stop(PT_GL);
     ck.on = 0;
@@ -2622,12 +3280,13 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
     ckf = stretch && fs[0] && fs[0]->win ? fs[0] : NULL;    /* the main view's: laid in after */
     if (ckf || (fs[0] && fs[0]->win))
         fs[0] = NULL;
-    ox = fs[0] ? fs[0]->ex : 0;         /* widescreen: the picture's columns left of the screen */
+    ox = fs[0] ? fs[0]->ex - fs[0]->mx : 0;     /* widescreen: the picture's columns left of the screen
+                                                 * (shown: not mouselook's margin) */
     {                                   /* the game's pointer on its screen */
         const uint8_t *cb;
         int cw, ch, crow, ctype, chx, chy, ccol, px, py;
         cx0 = cx1 = cy0 = cy1 = 0;
-        if (port_cursor_shown() && port_cursor_get(&cb, &cw, &ch, &crow, &ctype, &chx, &chy, &ccol)) {
+        if (port_cursor_shown() && !port_hw_cursor && port_cursor_get(&cb, &cw, &ch, &crow, &ctype, &chx, &chy, &ccol)) {
             port_cursor_pos(&px, &py);
             cx0 = px - chx - 2;
             cy0 = py - chy - 2;
@@ -2663,8 +3322,8 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
         SDL_RenderTexture(renderer, texture, NULL, NULL);
     for (i = 0; i < PORT_S3D_SLOTS; i++) {
         const port_s3d_frame *f = fs[i];
-        int hw, hh, Y, tpitch;
-        void *pixels;
+        int hw, hh, Y, tpitch, split, hpitch = 0;
+        void *pixels, *hpix = NULL;
         SDL_FRect r;
         if (!f)
             continue;
@@ -2683,14 +3342,39 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
             SDL_SetTextureScaleMode(s3d_tex[i], SDL_SCALEMODE_NEAREST);
             s3d_made[i].serial = 0;
         }
+        /* mouselook: the main view's HUD apart, so that the 3D can turn under it (ml_late) */
+        split = i == 0 && port_mouselook && !port_lockstep && !f->map && port_ml_late_wanted();
+        if (split) {
+            float hw0 = 0, hh0 = 0;
+            if (!s3d_hud || !SDL_GetTextureSize(s3d_hud, &hw0, &hh0) || (int)hw0 != hw || (int)hh0 != hh) {
+                if (s3d_hud)
+                    SDL_DestroyTexture(s3d_hud);
+                s3d_hud = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, hw, hh);
+                if (s3d_hud) {
+                    SDL_SetTextureBlendMode(s3d_hud, SDL_BLENDMODE_BLEND);
+                    SDL_SetTextureScaleMode(s3d_hud, SDL_SCALEMODE_NEAREST);
+                }
+                s3d_made[0].serial = 0;
+            }
+        }
+        if (split && !s3d_hud)
+            split = 0;
         /* the same picture as at the last present (the game makes 25 or 60 a second, the display
          * shows more), with the pointer where it was: the texture holds it already */
         if (f->scr && !paused && f->serial == s3d_made[i].serial && cx0 == s3d_made[i].cx0 && cy0 == s3d_made[i].cy0 &&
             cx1 == s3d_made[i].cx1 && cy1 == s3d_made[i].cy1 && disp32_serial == s3d_made[i].pal &&
-            s3d_keyed[i] == (i == 0 && port_gl == 1 && port_gl_mask(f->gl, 0) != NULL))
+            s3d_keyed[i] == (i == 0 && port_gl == 1 && gl_mask(f->gl, 0) != NULL) && (i || s3d_split == split))
             goto draw;
         if (!SDL_LockTexture(s3d_tex[i], NULL, &pixels, &tpitch))
             continue;
+        hpix = NULL;
+        hpitch = 0;
+        if (split && !SDL_LockTexture(s3d_hud, NULL, &hpix, &hpitch)) {
+            hpix = NULL;
+            split = 0;
+        }
+        if (i == 0)
+            s3d_split = split;
         s3d_made[i].serial = f->serial;
         s3d_made[i].cx0 = cx0;
         s3d_made[i].cy0 = cy0;
@@ -2715,21 +3399,60 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
             c.cy0 = cy0;
             c.cx1 = cx1;
             c.cy1 = cy1;
-            c.glm = i == 0 && port_gl == 1 ? port_gl_mask(f->gl, f->ey * ky) : NULL;
+            c.glm = i == 0 && port_gl == 1 ? gl_mask(f->gl, f->ey * ky) : NULL;
+            c.hud = hpix;
+            c.hpitch = hpitch;
             s3d_keyed[i] = c.glm != NULL;
             tc_prep(f);
+            if (lay_mode == LAY_START) {        /* the layout workers fill it ("Laying out") */
+                static S3dRows lc[PORT_S3D_SLOTS];
+                lc[i] = c;
+                if (port_async_add(s3d_rows, &lc[i], (hh + 15) / 16)) {
+                    lay_lock(s3d_tex[i]);
+                    if (hpix)
+                        lay_lock(s3d_hud);
+                    continue;
+                }
+            }
             pt_start(PT_ROWS);
             port_parallel_display(s3d_rows, &c, (hh + 15) / 16);
             pt_stop(PT_ROWS);
         }
         SDL_UnlockTexture(s3d_tex[i]);
+        if (hpix)
+            SDL_UnlockTexture(s3d_hud);
     draw:
         r.x = (float)(f->x * kx + ox - f->ex);
         r.y = (float)(f->y * ky);
         r.w = (float)hw;
         r.h = (float)hh;
         pt_start(PT_KEYED);
-        draw_keyed(s3d_tex[i], &r, s3d_keyed[i], f->ey * ky, f->h * ky, (f->h + 2 * f->ey) * ky);
+        if (i == 0 && s3d_split) {
+            /* the 3D turned by the mouse since its frame (ml_late), in the view's rectangle (the
+             * world as it was where it leaves the edge), the HUD over the view still */
+            SDL_FRect wr = r;
+            SDL_Rect clip = { (int)r.x + f->mx, (int)r.y, (int)r.w - 2 * f->mx, (int)r.h };   /* (not the margin) */
+            float mdx = 0, mdy = 0;
+            if (ml_late(f, &mdx, &mdy)) {
+                wr.x += mdx;
+                wr.y += mdy;
+                ml_late_us = port_now_us();
+            }
+            ml_late_dx = mdx;
+            ml_late_dy = mdy;
+            SDL_SetRenderClipRect(renderer, &clip);
+            if (mdx || mdy)
+                draw_keyed(s3d_tex[0], &r, s3d_keyed[0], f->ey * ky, f->h * ky, (f->h + 2 * f->ey) * ky);
+            draw_keyed(s3d_tex[0], &wr, s3d_keyed[0], f->ey * ky, f->h * ky, (f->h + 2 * f->ey) * ky);
+            SDL_SetRenderClipRect(renderer, NULL);
+            SDL_RenderTexture(renderer, s3d_hud, NULL, &r);
+        } else if (f->mx) {             /* (mouselook's margin, not shown) */
+            SDL_Rect clip = { (int)r.x + f->mx, (int)r.y, (int)r.w - 2 * f->mx, (int)r.h };
+            SDL_SetRenderClipRect(renderer, &clip);
+            draw_keyed(s3d_tex[i], &r, s3d_keyed[i], f->ey * ky, f->h * ky, (f->h + 2 * f->ey) * ky);
+            SDL_SetRenderClipRect(renderer, NULL);
+        } else
+            draw_keyed(s3d_tex[i], &r, s3d_keyed[i], f->ey * ky, f->h * ky, (f->h + 2 * f->ey) * ky);
         pt_stop(PT_KEYED);
     }
     SDL_SetRenderTarget(renderer, NULL);
@@ -2753,7 +3476,9 @@ static SDL_Texture *sharp3d_compose(int w, int h, int pitch, const uint8_t *src,
     static SDL_Texture *last;
     static unsigned last_gen;
     static int last_ex, held;
-    const port_s3d_frame *f = port_s3d_take(0);
+    const port_s3d_frame *f = s3d_frame(0);
+    if (lay_mode == LAY_START)          /* (the start draws nothing) */
+        return sharp3d_compose_now(w, h, pitch, src, ex);
     if (f && last && last_gen == renderer_gen && held < 3 && ckp_on && f->goggles != port_hud_goggles() &&
         !frame_fits_screen(f, src, pitch)) {
         held++;
@@ -2854,6 +3579,7 @@ static void present(void)
             for (x = 0; x < 256; x++)
                 disp3d[x] = disp32[x] & 0xFEFFFFFFu;
             port_screen_grade_lut(tc_lut, &tc_sat);
+            port_gl_grade(tc_lut, tc_sat);  /* (the card's clouds: gpuland.c) */
             {   /* new colours only when they differ: the game sets its palette again many times a
                  * second, mostly to the same colours, and each new serial made every picture again
                  * (the helmet's art alone 4 ms), so the display missed refreshes */
@@ -2941,6 +3667,10 @@ static void present(void)
             pt_start(PT_COMPOSE);
             sharp = sharp3d_compose(w, h, pitch, port_video.vram + start, &ex);
             pt_stop(PT_COMPOSE);
+            if (lay_mode == LAY_START) {        /* the layout's start: no drawing ("Laying out") */
+                SDL_SetRenderTarget(renderer, NULL);
+                return;
+            }
             pt_start(PT_AA);
             if (sharp && s3d_aa) {      /* Anti-aliasing: on the 3D's pixels, at 3D resolution 2x+ */
                 float sw, sh;
@@ -2988,7 +3718,7 @@ static void present(void)
             pt_stop(PT_DRAW);
         }
         if (port_gl == 2) {             /* the GPU ground alone (gpuland.c, testing): in place of the picture */
-            const port_s3d_frame *f0 = port_s3d_take(0);
+            const port_s3d_frame *f0 = s3d_frame(0);
             SDL_Texture *gt = f0 ? port_gl_render(renderer, f0->gl, disp32) : NULL;
             float gw, gh;
             if (gt && SDL_GetTextureSize(gt, &gw, &gh) && gw > 0 && gh > 0) {
@@ -3211,9 +3941,6 @@ static void do_warp(void)
     SDL_WarpMouseInWindow(window, wx, wy);
 }
 
-static int mouse_buttons;
-
-
 static int sdl_buttons(SDL_MouseButtonFlags f)
 {
     return ((f & SDL_BUTTON_LMASK) ? 1 : 0) | ((f & SDL_BUTTON_RMASK) ? 2 : 0) | ((f & SDL_BUTTON_MMASK) ? 4 : 0);
@@ -3233,11 +3960,13 @@ static int sdl_buttons(SDL_MouseButtonFlags f)
 int port_mouselook;                     /* the controls style: 0 Vanilla, 1 Advanced (mouselook) */
 int port_mouselook_sens = 100;          /* percent */
 int port_mouselook_invert;              /* 1: mouse forward looks down */
+int port_mouselook_maxturn = 540;       /* degrees a second at most (ml_limit; 0: no limit) */
 static SDL_AtomicInt ml_cx, ml_cy;      /* the centre of the main view (game pointer coordinates) */
 static float ml_frac_x, ml_frac_y;
 /* the mouse's moves not yet taken (angle units, 0x10000 = full turn), each with when it came (SDL's
- * event time, ns): a frame takes those up to one refresh before it starts, so every frame gets
- * one frame's worth of the mouse.  Taking all there were, a frame starting on the refresh the
+ * event time, ns): a frame takes all there are while the display turns the view between the
+ * frames (ml_late), else those up to one refresh before it starts, so every frame gets one
+ * frame's worth of the mouse.  Taking all there were, a frame starting on the refresh the
  * display thread had not yet read the mouse after got one refresh's moves, the next three: the
  * view turned in uneven steps at an even frame rate, and looking around felt choppy */
 #define ML_MOVES 256
@@ -3255,6 +3984,11 @@ static volatile int ml_map;             /* the map fills the main view (M): no m
  * the display thread went without reading events, ms) */
 static int mlt_on = -1;
 static volatile uint64_t mlt_pump_us, mlt_gap_us;
+static volatile unsigned long mlt_presents, mlt_late;   /* ... the presents, those with the world turned (ml_late) */
+static uint64_t mlt_new_us, mlt_stale_us;               /* ... when a new frame last went up, the longest between */
+static unsigned long mlt_new, mlt_age_n;
+static uint64_t mlt_age_sum, mlt_age_max;               /* ... the main view's age when it went up */
+static double display_hz(void);
 
 static void ml_times(float x)
 {
@@ -3278,28 +4012,105 @@ static void ml_times(float x)
         return;
     for (i = 0; i < n; i++)
         off += SDL_fabs(xs[i] - sum / n) >= SDL_fabs(sum / n) / 4;
-    port_log("mouse times: %d frames, turn %.0f (%.0f to %.0f), %d off by 25%%+; events read %.1f ms apart at most\n",
-             n, sum / n, lo, hi, off, mlt_gap_us / 1000.0);
+    port_log("mouse times: %d frames, turn %.0f (%.0f to %.0f), %d off by 25%%+; events read %.1f ms apart at most; "
+             "%lu presents (%lu turned between frames) at %.0f Hz, %lu new frames shown, %.1f ms the longest between, "
+             "the 3D %.1f ms old when shown (%.1f at most), 3D drawing %.1f ms\n",
+             n, sum / n, lo, hi, off, mlt_gap_us / 1000.0, mlt_presents, mlt_late, display_hz(), mlt_new,
+             mlt_stale_us / 1000.0, mlt_age_n ? mlt_age_sum / 1000.0 / mlt_age_n : 0.0, mlt_age_max / 1000.0,
+             port_s3d_us / 1000.0);
+    mlt_age_sum = mlt_age_max = 0;
+    mlt_age_n = 0;
     sum = 0;
     n = 0;
     mlt_gap_us = 0;
+    mlt_presents = mlt_late = mlt_new = 0;
+    mlt_stale_us = 0;
     last = now;
 }
 
 /* FREEFALL_ML_TEST=<counts>: a thread moves the mouse right that many counts a millisecond while
- * mouselook has it, through SDL's event queue as its raw input thread does (testing without a mouse) */
+ * mouselook has it, through SDL's event queue as its raw input thread does (testing without a mouse);
+ * FREEFALL_ML_SWING=<ms>: right, then left, that long each (the head stops at 90 degrees) */
 static int SDLCALL ml_test_thread(void *arg)
 {
-    int dx = (int)(intptr_t)arg;
+    int dx = (int)(intptr_t)arg, swing = SDL_getenv("FREEFALL_ML_SWING") ? atoi(SDL_getenv("FREEFALL_ML_SWING")) : 0, t = 0;
     for (;;) {                          /* (until the process ends) */
         SDL_Event ev;
         SDL_zero(ev);
         ev.type = SDL_EVENT_MOUSE_MOTION;
-        ev.motion.xrel = (float)dx;
+        ev.motion.xrel = (float)(swing > 0 && t++ / swing % 2 ? -dx : dx);
         if (ml_active)
             SDL_PushEvent(&ev);
         port_sleep_us(1000);
     }
+}
+
+/* Mouselook between the game's frames: the game turns the view 25 or 60 times a second, the mouse
+ * moves on between.  Each picture of the main view keeps the mouse's turn and look given to the
+ * game up to its frame and the view's turn and pitch then (sharp3d.c); at each of the display's
+ * refreshes the moves since (taken by a later frame not yet shown, or not taken yet) turn the
+ * view's world by as many pixels as the game would turn it, within the head's and the pitch's
+ * limits (mis103_2C9180: 90 degrees either way, 45 up and down), the HUD and the reticle staying
+ * where they are.  The next frame has them all, so the picture goes on from where it was. */
+volatile long port_ml_given_x, port_ml_given_y;
+volatile int port_ml_turning;
+extern long game_35B77C;                /* the mission is over: no mouselook (control.c) */
+static void ml_motion(uint64_t ns, float dx, float dy);
+
+static int ml_late_on(void)
+{
+    return ml_late_us && port_now_us() - ml_late_us < 250000;
+}
+
+/* the pictures turned between the game's frames wanted (FREEFALL_ML_LATE=1; off by default: the
+ * owner wants no picture made up from another) */
+int port_ml_late_wanted(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = SDL_getenv("FREEFALL_ML_LATE") && !strcmp(SDL_getenv("FREEFALL_ML_LATE"), "1");
+    return on;
+}
+
+/* the view of picture f turned by the mouse's moves since its frame: *dx, *dy in high's pixels; 0
+ * when mouselook does not turn it */
+static int ml_late(const port_s3d_frame *f, float *dx, float *dy)
+{
+    double tx, ty, a0, a1;
+    long h, p;
+    int i;
+    if (!port_ml_late_wanted())
+        return 0;
+    /* (not with the goggles' arm, "Arms pack": it is drawn into the 3D, and would turn with it) */
+    if (!f || !f->ml_on || !ml_active || ml_map || port_options_open || port_game_paused() || f->ml_fx <= 0 ||
+        f->ml_fy <= 0 || (f->goggles && port_arms_pack[0]))
+        return 0;
+    {   /* the moves still in SDL's queue (as port_mouselook_take: its raw input thread puts them
+         * there as they come; the frames take them from there too) */
+        SDL_Event ev[64];
+        int n;
+        while ((n = SDL_PeepEvents(ev, 64, SDL_GETEVENT, SDL_EVENT_MOUSE_MOTION, SDL_EVENT_MOUSE_MOTION)) > 0)
+            for (i = 0; i < n; i++)
+                ml_motion(ev[i].motion.timestamp, ev[i].motion.xrel, ev[i].motion.yrel);
+    }
+    SDL_LockMutex(ml_mutex);
+    tx = (double)(port_ml_given_x - f->ml_x) + ml_frac_x;
+    ty = (double)(port_ml_given_y - f->ml_y) + ml_frac_y;
+    for (i = 0; i < ml_n; i++) {
+        tx += ml_moves[i].x;
+        ty += ml_moves[i].y;
+    }
+    SDL_UnlockMutex(ml_mutex);
+    h = f->ml_head + (long)tx;
+    h = h > 0x4000 ? 0x4000 : h < -0x4000 ? -0x4000 : h;
+    p = f->ml_pitch + (long)ty;
+    p = p > 0x2000 ? 0x2000 : p < -0x2000 ? -0x2000 : p;
+    /* the mouse to the right turns right: the world goes left; forward looks up: it goes down */
+    *dx = (float)(-f->ml_fx * SDL_tan((h - f->ml_head) * (2 * SDL_PI_D / 65536)));
+    a0 = f->ml_pitch * (2 * SDL_PI_D / 65536);
+    a1 = p * (2 * SDL_PI_D / 65536);
+    *dy = (float)(-f->ml_fy * (SDL_tan(a1) - SDL_tan(a0)));
+    return 1;
 }
 
 /* returns 1 in head mode (F then turns the player to face the view); map: the map fills the
@@ -3311,7 +4122,9 @@ int port_mouselook_take(int *turn, int *look, int cx, int cy, int map)
         float x = 0, y = 0;
         int i, k = 0;
         per = per < 2000 ? 2000 : per > 20000 ? 20000 : per;
-        cut = SDL_GetTicksNS() - per * 1000;
+        /* the display turns the view by the moves since the frame shown (ml_late): every move up
+         * to now, as each frame's share no longer shows */
+        cut = SDL_GetTicksNS() - (ml_late_on() ? 0 : per * 1000);
         if (ml_active) {
             /* the moves still in SDL's queue (its raw input thread puts them there as they come):
              * the display thread reads events once a picture, after its present, which waits for
@@ -3339,11 +4152,14 @@ int port_mouselook_take(int *turn, int *look, int cx, int cy, int map)
         *look = (int)ml_frac_y;
         ml_frac_x -= *turn;
         ml_frac_y -= *look;
+        if (map)
+            *turn = *look = 0;
+        port_ml_given_x += *turn;
+        port_ml_given_y += *look;
         SDL_UnlockMutex(ml_mutex);
     }
     ml_map = map;
-    if (map)
-        *turn = *look = 0;
+    port_ml_turning = ml_active && port_mouselook && !port_lockstep && !map && !game_35B77C;
     port_ml_frame_turn += *turn;        /* "Arms pack": the arm sways behind the turn (arms.c) */
     port_ml_frame_look += *look;
     SDL_SetAtomicInt(&ml_cx, cx);
@@ -3436,9 +4252,36 @@ static void ml_toggle(void)
     }
 }
 
+/* "mouse_maxturn": the fastest the mouse turns (and tilts) the view, in degrees a second of real
+ * time, whatever the game's frame rate: each move is let through as far as the time since the
+ * moves before allows (by its event time, up to 20 ms of it saved), the rest dropped.  The frames
+ * and the display (ml_late) both get the moves from here, so they agree.  Lockstep's moves (no
+ * time) are not limited. */
+static void ml_limit(uint64_t ns, float *x, float *y)
+{
+    static double tokens;
+    static uint64_t at;
+    double per_ns = port_mouselook_maxturn * (65536.0 / 360.0) / 1e9, full = per_ns * 20e6, m;
+    if (port_mouselook_maxturn <= 0 || !ns)
+        return;
+    tokens = at && ns > at ? tokens + (ns - at) * per_ns : at ? tokens : full;
+    if (tokens > full)
+        tokens = full;
+    if (ns > at)
+        at = ns;
+    m = SDL_sqrt((double)*x * *x + (double)*y * *y);
+    if (m > tokens) {
+        *x = (float)(*x * tokens / m);
+        *y = (float)(*y * tokens / m);
+        m = tokens;
+    }
+    tokens -= m;
+}
+
 static void ml_add(uint64_t ns, float x, float y)
 {
     SDL_LockMutex(ml_mutex);
+    ml_limit(ns, &x, &y);
     if (ml_n == ML_MOVES) {             /* (no frame taking them: kept as one) */
         ml_moves[ml_n - 1].x += x;
         ml_moves[ml_n - 1].y += y;
@@ -3469,7 +4312,8 @@ void port_mouselook_add(int turn, int look)
  * FREEFALL_SCRIPT="ms:action;..." with action k<SDL key name> (press and release), d<key> / u<key>
  * (hold down / release), m<x>,<y> (move the pointer, game pixels), c (left click), q (quit),
  * M<x>,<y> (move to window pixel x,y), P / p<x>,<y> (left button down / up there), Q<x>,<y> (right
- * click there), v<x>,<y> (the real mouse to window pixel x,y).  A time written +ms counts from the
+ * click there), v<x>,<y> (the real mouse to window pixel x,y), n<x>,<y> (a mouse move to window
+ * pixel x,y, as SDL's event).  A time written +ms counts from the
  * moment a mission starts (the script waits there until one does). */
 static char *script;
 static uint64_t script_due, script_mission;
@@ -3553,6 +4397,13 @@ static void run_script(void)
             ev.motion.xrel = (float)atoi(colon + 1);
             ev.motion.yrel = strchr(colon, ',') ? (float)atoi(strchr(colon, ',') + 1) : 0;
             SDL_PushEvent(&ev);
+        } else if (colon[0] == 'n') {   /* the mouse moved to window pixel x,y, as a real event */
+            SDL_Event ev;
+            SDL_zero(ev);
+            ev.type = SDL_EVENT_MOUSE_MOTION;
+            ev.motion.x = (float)atoi(colon + 1);
+            ev.motion.y = strchr(colon, ',') ? (float)atoi(strchr(colon, ',') + 1) : 0;
+            SDL_PushEvent(&ev);
         } else if (colon[0] == 'v') {   /* the real mouse to window pixel x,y (SDL's own motion) */
             SDL_WarpMouseInWindow(window, (float)atoi(colon + 1),
                                   strchr(colon, ',') ? (float)atoi(strchr(colon, ',') + 1) : 0);
@@ -3571,6 +4422,12 @@ static void run_script(void)
             port_game_option_set(atoi(colon + 1), strchr(colon, ',') ? atoi(strchr(colon, ',') + 1) : 0);
         } else if (colon[0] == 'q')
             port_request_quit();
+        else if (colon[0] == 'X') {     /* the window closed (Alt+F4), as a real event */
+            SDL_Event ev;
+            SDL_zero(ev);
+            ev.type = SDL_EVENT_QUIT;
+            SDL_PushEvent(&ev);
+        }
         script = semi ? semi + 1 : NULL;
     }
 }
@@ -3673,9 +4530,58 @@ static void options_toggled(void)
         SDL_HideCursor();
 }
 
+/* Alt+F4, the window's close button: gone at once (the owner), Freefall's settings saved; not
+ * waiting for the game to wind down (a mission took seconds) */
+static void quit_now(void)
+{
+    port_save_settings();
+    port_log("The window was closed: the game quits at once.\n");
+    fflush(NULL);
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), 0);   /* every thread at once (exiting from here, the
+                                                 * game's thread went on mid-frame and crashed) */
+#endif
+    _Exit(0);
+}
+
+/* the pointer's moves: the game takes the last place once the events there are have been read
+ * (and before any other event, so a click is where the pointer was), not each move: each one it
+ * takes stops its thread, and a mouse at 1 kHz made a thousand of them a second */
+static int motion_due;
+static float motion_x, motion_y;
+
+static void motion_flush(void)
+{
+    int gx, gy;
+    if (!motion_due)
+        return;
+    motion_due = 0;
+    if (ml_active)
+        return;
+    to_game(motion_x, motion_y, &gx, &gy);
+    port_mouse_event(gx, gy, mouse_buttons, wide_nudge ? 2 : 1, 0);
+    wide_nudge = 0;
+    hw_cursor_held(gx, gy);
+}
+
 static void handle_event(SDL_Event *e)
 {
     int gx, gy, b;
+    if (e->type != SDL_EVENT_MOUSE_MOTION)
+        motion_flush();
+    /* first, whatever screen is up: Alt+F4 as a key (SDL makes it a close request only when it
+     * has seen the Alt itself), and a close request (SDL quits only when it counts this as its
+     * last window) */
+    if ((e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_F4 && (e->key.mod & SDL_KMOD_ALT)) ||
+        e->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+        quit_now();
+    if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat &&
+        (e->key.scancode == SDL_SCANCODE_F4 || (e->key.mod & SDL_KMOD_ALT))) {
+        static int told;                /* (the keys SDL gave with Alt held, and F4, in tnfree.log) */
+        if (told++ < 30)
+            port_log("key: %s (scancode %d) down, mods %04X\n", SDL_GetScancodeName(e->key.scancode),
+                     (int)e->key.scancode, (unsigned)e->key.mod);
+    }
     if (port_bench && e->type == SDL_EVENT_KEY_DOWN && e->key.scancode == SDL_SCANCODE_ESCAPE)
         port_request_quit();            /* Esc stops the benchmark (bench.c) */
     if (port_lockstep && e->type != SDL_EVENT_QUIT)
@@ -3708,12 +4614,12 @@ static void handle_event(SDL_Event *e)
     }
     switch (e->type) {
     case SDL_EVENT_QUIT:
-        port_request_quit();
+        quit_now();
         break;
     case SDL_EVENT_RENDER_TARGETS_RESET:
     case SDL_EVENT_RENDER_DEVICE_RESET:     /* the textures' contents may be gone: fill them again */
-        SDL_memset(s3d_made, 0, sizeof s3d_made);
-        ck_made.serial = 0;
+        lay_drop();
+        banks_forget(0);
         break;
     case SDL_EVENT_KEY_DOWN:
         key_event(e->key.scancode, 1);
@@ -3726,9 +4632,9 @@ static void handle_event(SDL_Event *e)
             ml_motion(e->motion.timestamp, e->motion.xrel, e->motion.yrel);
             break;
         }
-        to_game(e->motion.x, e->motion.y, &gx, &gy);
-        port_mouse_event(gx, gy, mouse_buttons, wide_nudge ? 2 : 1, 0);
-        wide_nudge = 0;
+        motion_x = e->motion.x;
+        motion_y = e->motion.y;
+        motion_due = 1;
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -3769,6 +4675,107 @@ static void handle_event(SDL_Event *e)
         }
         break;
     }
+}
+
+/* a present (mode: "Laying out"), and the count of refreshes and frames after it */
+static void show(int mode)
+{
+    lay_mode = mode;
+    bank_on = mode == LAY_DONE ? !bank_shown : bank_shown;
+    pt_start(PT_ALL);
+    present();
+    pt_stop(PT_ALL);
+    if (mode == LAY_DONE)
+        bank_shown = bank_on;
+    if (mode == LAY_DONE || mode == LAY_NOW) {  /* (FREEFALL_ML_TIMES: how long frames stay up, how old) */
+        uint64_t now = port_now_us();
+        const port_s3d_frame *f0 = port_s3d_peek(0);
+        if (f0 && f0->made_us && now > f0->made_us) {
+            mlt_age_sum += now - f0->made_us;
+            mlt_age_n++;
+            if (now - f0->made_us > mlt_age_max)
+                mlt_age_max = now - f0->made_us;
+        }
+        if (mlt_new_us && now - mlt_new_us > mlt_stale_us)
+            mlt_stale_us = now - mlt_new_us;
+        mlt_new_us = now;
+        mlt_new++;
+    }
+    mlt_presents++;
+    if (ml_late_dx || ml_late_dy)
+        mlt_late++;
+    pt_report();
+    SDL_SetAtomicInt(&in_present, 0);
+    display_refreshed(display_hz());
+    pace_check();
+}
+
+/* the pictures on the window again (turned by the mouse since): not paced (the new frame's are) */
+static void show_old(void)
+{
+    int was = pace_due_set;
+    pace_due_set = 0;
+    show(LAY_OLD);
+    pace_due_set = was;
+}
+
+/* the display's loop, each time round: a new frame of the game's laid out by the layout workers
+ * and shown at its refresh, the frame before shown meanwhile ("Laying out") */
+static void display_step(void)
+{
+    static int on = -1;
+    int k;
+    if (on < 0)
+        on = SDL_getenv("FREEFALL_LAYOUT") && !strcmp(SDL_getenv("FREEFALL_LAYOUT"), "1");  /* (off by default) */
+    if (!on || port_lockstep) {         /* all at once, as before */
+        lay_drop();
+        if (!pace_next()) {
+            SDL_SetAtomicInt(&in_present, 0);   /* (no new frame: the last stays up) */
+            port_sleep_us(500);
+            return;
+        }
+        shown_gf = game_frames;
+        show(LAY_NOW);
+        return;
+    }
+    if (lay_busy) {
+        long a = pace_ahead();
+        /* laid out, and its refresh is the next: the end; or the layout has taken too long (a busy
+         * machine): the end now, whatever the workers have left, not the frame before any longer */
+        if ((!port_async_busy() && a <= 1) || port_now_us() - lay_us > 50000) {
+            lay_unlock();
+            lay_busy = 0;
+            shown_gf = lay_gf;
+            show(LAY_DONE);
+            return;
+        }
+        if (a >= 2 && ml_late_moved()) {        /* a refresh before it: the last, turned */
+            show_old();
+            return;
+        }
+        SDL_SetAtomicInt(&in_present, 0);
+        port_sleep_us(500);
+        return;
+    }
+    k = pace_next();
+    if (k == 2) {                       /* a new frame: the start of its layout */
+        lay_gf = game_frames;
+        lay_us = port_now_us();
+        lay_mode = LAY_START;
+        bank_on = !bank_shown;
+        lay_take();
+        present();
+        port_async_start();
+        lay_busy = 1;
+        SDL_SetAtomicInt(&in_present, 0);
+        return;
+    }
+    if (k == 1) {
+        show_old();
+        return;
+    }
+    SDL_SetAtomicInt(&in_present, 0);
+    port_sleep_us(500);
 }
 
 int port_run(game_entry fn, int argc, char **argv)
@@ -3840,6 +4847,17 @@ int port_run(game_entry fn, int argc, char **argv)
     if (!th)
         port_fatal("Cannot start the game thread: %s\n", SDL_GetError());
     SDL_DetachThread(th);
+#ifdef _WIN32
+    if (SDL_getenv("FREEFALL_PROFILE")) {      /* (testing: where the game thread spends its time) */
+        SDL_Thread *pt;
+        if (SDL_getenv("FREEFALL_PROFILE_DISPLAY"))
+            prof_display = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, GetCurrentThreadId());
+        pt = SDL_CreateThread(prof_thread, "profile", NULL);
+        if (pt)
+            SDL_DetachThread(pt);
+        atexit(prof_write);             /* (the game may end with exit()) */
+    }
+#endif
     {
         const char *t = SDL_getenv("FREEFALL_ML_TEST");
         SDL_Thread *mt = t && atoi(t) ? SDL_CreateThread(ml_test_thread, "mltest", (void *)(intptr_t)atoi(t)) : NULL;
@@ -3863,12 +4881,41 @@ int port_run(game_entry fn, int argc, char **argv)
         }
         while (SDL_PollEvent(&e))
             handle_event(&e);
+        motion_flush();
+#ifdef _WIN32
+        {   /* Alt+F4 held over the game's window, asked of Windows itself: quits at once whatever
+             * SDL makes of it (the owner's machine: neither the key nor the close request came) */
+            static HWND hwnd;
+            if (!hwnd)
+                hwnd = (HWND)SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+                                                    SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+            if (hwnd && GetForegroundWindow() == hwnd && (GetAsyncKeyState(VK_F4) & 0x8000) &&
+                (GetAsyncKeyState(VK_MENU) & 0x8000)) {
+                port_log("Alt+F4 held (Windows)\n");
+                quit_now();
+            }
+            if (GetAsyncKeyState(VK_MENU) & 0x8000) {  /* (the keys Windows has down with Alt, in tnfree.log) */
+                static unsigned char seen[256];
+                static int told;
+                int vk;
+                for (vk = 8; vk < 0xFF && told < 30; vk++)
+                    if (vk != VK_MENU && vk != VK_LMENU && vk != VK_RMENU && !seen[vk] &&
+                        (GetAsyncKeyState(vk) & 0x8000)) {
+                        seen[vk] = 1;
+                        told++;
+                        port_log("Windows: Alt with key %02X held, the game's window %s\n", vk,
+                                 GetForegroundWindow() == hwnd ? "in front" : "not in front");
+                    }
+            }
+        }
+#endif
         if (script)
             run_script();
         if (warp_pending)
             do_warp();
         wheel_tick();
         ml_update();
+        hw_cursor_update();
         if (!fullscreen != !port_fullscreen) {  /* the options screen's Fullscreen or Alt+Enter */
             fullscreen = port_fullscreen;
             if (!SDL_SetWindowFullscreen(window, fullscreen) && fullscreen) {
@@ -3877,19 +4924,9 @@ int port_run(game_entry fn, int argc, char **argv)
             }
         }
         SDL_SetAtomicInt(&in_present, 1);
-        if (!SDL_GetAtomicInt(&game_ending) && pace_skip()) {
-            SDL_SetAtomicInt(&in_present, 0);   /* (no new frame: the last stays up) */
-            port_sleep_us(500);
-        } else if (!SDL_GetAtomicInt(&game_ending)) {
-            shown_gf = game_frames;
-            pt_start(PT_ALL);
-            present();
-            pt_stop(PT_ALL);
-            pt_report();
-            SDL_SetAtomicInt(&in_present, 0);
-            display_refreshed(display_hz());
-            pace_check();
-        } else {                        /* the game's exit functions run: no drawing (P113) */
+        if (!SDL_GetAtomicInt(&game_ending))
+            display_step();
+        else {                          /* the game's exit functions run: no drawing (P113) */
             SDL_SetAtomicInt(&in_present, 0);
             SDL_Delay(5);
         }
@@ -3912,6 +4949,9 @@ int port_run(game_entry fn, int argc, char **argv)
         if (port_now_us() + 2000 < next && shot_prefix)
             SDL_Delay(1);
     }
+#ifdef _WIN32
+    prof_write();
+#endif
     port_audio_shutdown();
     vsmooth_stop();
     SDL_DestroyRenderer(renderer);

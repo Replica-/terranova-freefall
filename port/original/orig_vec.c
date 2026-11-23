@@ -53,9 +53,8 @@ static fix fmul(fix a, fix b)
 /* (a << 16 as 48 bits) idiv b; a quotient that does not fit traps like the CPU does */
 static fix fdiv(fix a, fix b)
 {
-    long q, hi = (short)a;          /* edx = (a << 16) >> 16, eax = a << 32 (= 0) */
-    __asm__ volatile("idivl %3" : "=a"(q), "+d"(hi) : "0"(0L), "rm"(b) : "cc");
-    return q;
+    long long tn_divdi3(long long n, long long d);     /* (idiv64.c: the handler's result, no exception) */
+    return (fix)tn_divdi3((long long)(short)a << 32, b);   /* edx = (a << 16) >> 16, eax = 0 */
 }
 
 void gr_int_309264(uchar *pic, short *r)

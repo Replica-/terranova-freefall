@@ -93,7 +93,21 @@ The effect animations are resources 1165 to 1193. The ones known so far:
 | `1182` | Brown sparks | explosive hits in water |
 | `1185`, `1186`, `1187` | Smoke puff, smoke column, glow | see-through effects in the game; a pack's pictures are see-through by their alpha |
 
+With **Special FX** on (Display page, with GPU rendering), the explosions are made on the graphics card instead, whether or not the pack has pictures for them: a death's fireball (`1171` and the deaths' own folders), `1190`, `1191`, `1193` and `1180`; so are the hits `1182`, `1179`, `1188`, `1189`, `1166` and `1173`. The pack's pictures for these draw them only with Special FX off.
+
 Not played by the game (version 1.09): 1167, 1170, 1175, 1183, 1184, 1192 (four of them are the deaths' folders above; Tree explosion uses 1170 and 1175 too).
+
+## Making the game's own animations in high definition
+
+1. Get the game's frames. Run the game with `FREEFALL_FX_DUMP=<folder>`: when the first effect is drawn in a mission, every effect animation loaded (1160 to 1193) is written there as `<number>/NN.png` (frame NN - 1, the palette's colours, see-through where 0), with `<number>/anchor.txt` (each frame's width, height and anchor point).
+2. `tools/hdeffects.py` redraws them with [Fooocus](https://github.com/lllyasviel/Fooocus) (Stable Diffusion XL), as `tools/hdground.py` does the ground:
+
+```
+<Fooocus>/python_embeded/python.exe -s tools/hdeffects.py --fooocus <Fooocus>/Fooocus
+    --in <dump folder> --out Mods/HDEffects/Effects --res 1190,1191,1193,1180 [--scale 2] [--denoise 0.3]
+```
+
+For each animation it lays all of its frames out on one sheet on black (so the redraw draws them alike, without flicker from frame to frame), upscales the sheet 4x with Fooocus's ESRGAN to `--scale` times the game's size, redraws it with the base model (prompted by its colours: fire, smoke or blue energy), puts back each frame's colours at large scale (`--lock`, in the original's pixels) so the animation grows, burns and fades exactly as the game's, and takes the see-through edge from the original, smoothed. It writes one picture for each of the game's frames, so the pack shows them frame for frame. Animations already made are skipped unless you pass `--force`. On an RTX 3080 the four explosions take under a minute.
 
 ## Limits
 

@@ -30,6 +30,10 @@
  *  - "Tree explosion" (burn.c) draws a plant's death itself, on the plant's own picture: its
  *    fireball is not drawn then (port_burn_hides), and the pack's pictures it uses come from
  *    here (port_fx_pic, port_fx_draw, port_fx_near, port_fx_mix).
+ *  - FREEFALL_FX_DUMP=<folder> (making a pack): every effect animation loaded (1160 .. 1193), when
+ *    the first effect is drawn, and any other the first time it is drawn, is written there whole as <res>/NN.png (frame NN - 1, the palette's colours,
+ *    see-through where 0) with <res>/anchor.txt (each frame's width, height and anchor), the
+ *    pictures a pack's are made from (tools/hdeffects.py).
  */
 #include <math.h>
 #include <string.h>
@@ -40,6 +44,13 @@
 #include "port.h"
 #include "fxpack.h"
 #include "gpuland.h"
+int port_water_obj_live(void);          /* rndsky.c: an object caught for its water reflection */
+#include <stdio.h>
+#include <stdlib.h>
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb/stb_image_write.h"
+
 
 extern int port_s3d_on;                 /* sharp3d.c: drawing the sharp view */
 
@@ -49,7 +60,7 @@ static FxPic *fx_cur;                   /* the picture port_fx_frame gave last *
  * the kind (DK_), and a plant's height in the world and place (its "Tree size") */
 enum { DK_NONE, DK_PLANT, DK_ROCK, DK_SOLDIER, DK_VEHICLE, DK_N };
 static const ushort dead_res[DK_N] = { 0, 1183, 1192, 1184, 1167 };
-static struct { void *anim; int kind; fix h, x, y; } dead[0x100];
+static struct { void *anim; int kind, inst; fix h, x, y; } dead[0x100];     /* inst: an installation's (a building) */
 
 /* the frames of 1160..1163: width and height (pixels) and which are rocks */
 static const uchar plant_wh[4][14][2] = {
@@ -91,6 +102,7 @@ void port_fx_death(long slot, void *anim, long cls, long type, long ref, fix w, 
         kind = DK_VEHICLE;
     dead[slot].anim = anim;
     dead[slot].kind = kind;
+    dead[slot].inst = cls == 4;
     if (kind == DK_PLANT)               /* "Tree explosion" (burn.c) */
         port_burn_start(slot, anim, type, ref, w, x, y, z, ent, broken);
 }
@@ -171,6 +183,79 @@ static void pic_convert(FxPic *p, ulong key)
  * the effect object slot showing the frame ref, whose bitmap is orig, as a frame in hdr (a
  * grs_bitmap and the anchor at +0x10, as the game's frames), and its width in the world (scale,
  * the frame's); 0 when the pack has none, -1 when nothing is to be drawn (a burning plant's) */
+/* "Special FX" (specialfx.c): the pack in use has pictures for animation id (then the pack's
+ * pictures draw it, frame by frame as the game's, not Special FX) */
+int port_fx_has(long id)
+{
+    return port_fx_loaded() && port_fx_anim((ushort)id) != NULL;
+}
+
+/* FREEFALL_FX_DUMP: animation id's frames written out (once each) */
+void port_make_dir(const char *path);   /* hdground.c */
+
+void port_fx_dump(long ref)
+{
+    static uchar done[0x800];
+    static uchar px[512 * 512];
+    static uchar rgba[512 * 512 * 4];
+    const char *dir = getenv("FREEFALL_FX_DUMP");
+    ulong id = REFID((ulong)ref);
+    long n, i;
+    char path[1024];
+    FILE *info;
+    static int all;
+    if (!dir || !*dir || id >= 0x800 * 8)
+        return;
+    if (!all) {                         /* the first: every effect animation there is (1160 .. 1193) */
+        ulong j;
+        all = 1;
+        for (j = 1160; j <= 1193; j++)
+            if (j != id && ResCheckId((Id)j) && ResInUse(j) && ResIsCompound(j))
+                port_fx_dump(MKREF(j, 0));
+    }
+    if (done[id >> 3] & (1 << (id & 7)))
+        return;
+    done[id >> 3] |= (uchar)(1 << (id & 7));
+    n = ResNumRefs((Id)id);
+    snprintf(path, sizeof path, "%s/%lu", dir, id);
+    port_make_dir(path);
+    snprintf(path, sizeof path, "%s/%lu/anchor.txt", dir, id);
+    info = fopen(path, "w");
+    for (i = 0; i < n; i++) {
+        uchar *p = RefLock(MKREF(id, i));
+        grs_bitmap *bm = (grs_bitmap *)p;
+        long x, y, k;
+        if (!p)
+            continue;
+        if (bm->w <= 0 || bm->h <= 0 || (long)bm->w * bm->h > (long)sizeof px || (bm->type != BMT_RSD8 && bm->type != BMT_FLAT8)) {
+            ResUnlock((Id)id);
+            continue;
+        }
+        if (bm->type == BMT_RSD8)
+            gr_rsd8_unpack(p + 0x1C, px);
+        else
+            for (y = 0; y < bm->h; y++)
+                memcpy(px + (size_t)y * bm->w, p + 0x1C + (size_t)y * bm->row, (size_t)bm->w);
+        for (k = 0; k < (long)bm->w * bm->h; k++) {
+            long r, g, b;
+            port_fx_rgb(px[k], &r, &g, &b);
+            rgba[k * 4 + 0] = (uchar)r;
+            rgba[k * 4 + 1] = (uchar)g;
+            rgba[k * 4 + 2] = (uchar)b;
+            rgba[k * 4 + 3] = px[k] ? 255 : 0;
+        }
+        snprintf(path, sizeof path, "%s/%lu/%02ld.png", dir, id, i + 1);
+        stbi_write_png(path, bm->w, bm->h, 4, rgba, bm->w * 4);
+        if (info)
+            fprintf(info, "%02ld %d %d %d %d%s\n", i + 1, bm->w, bm->h, *(short *)(p + 0x10), *(short *)(p + 0x12),
+                    bm->flags & BMF_TLUC8 ? " translucent" : "");
+        ResUnlock((Id)id);
+    }
+    if (info)
+        fclose(info);
+    port_log("Effects: animation %lu written to %s (%ld frames)\n", id, dir, n);
+}
+
 int port_fx_frame(void *anim, long slot, long ref, uchar *orig, uchar *hdr, fix *scale)
 {
     ActAnim *pa = anim;
@@ -410,7 +495,7 @@ static void draw_alpha(const FxPic *p, long x0, long y0, long w, long h, const u
         return;
     mix_ready();
     if (port_gl_capturing && port_s3d_on && p->rgba && !cv->gc.fill_type && port_gl_obj_canvas(cv->bm.bits) &&
-        gl_draw(p, x0, y0, w, h, clut, op, mirror, xa, xb, ya, yb))
+        !port_water_obj_live() && gl_draw(p, x0, y0, w, h, clut, op, mirror, xa, xb, ya, yb))
         return;                         /* GPU rendering draws it, in its own colours (gpuland.c) */
     for (x = xa; x < xb; x++) {
         sx[x - xa] = (2 * (x - x0) + 1) * p->w / (2 * w);
@@ -541,4 +626,40 @@ uchar port_fx_near(long r, long g, long b)
 uchar port_fx_mix(uchar o, uchar c, long a)
 {
     return a >= 240 ? c : a < 8 ? o : mix(o, c, a);
+}
+
+/* ------------------------------------------------------------------ for specialfx.c */
+
+/* what died for the effect object slot showing the animation anim (DK_: 1 a plant, 2 a rock, 3 a
+ * soldier, 4 a vehicle or a gun turret; 0 none known) */
+/* the effect object slot's animation anim is an installation's death (a building or a gun) */
+int port_fx_dead_inst(long slot, void *anim)
+{
+    return slot >= 0 && slot < 0x100 && anim && dead[slot].anim == anim && dead[slot].inst;
+}
+
+int port_fx_dead_kind(long slot, void *anim)
+{
+    return slot >= 0 && slot < 0x100 && anim && dead[slot].anim == anim ? dead[slot].kind : 0;
+}
+
+/* how far the animation anim (an ActAnim) showing the frame ref is into its run (s), and the
+ * run's length (*len, s): its frames at its ticks a frame (the 250 Hz clock) */
+float port_fx_anim_time(void *anim, long ref, float *len)
+{
+    ActAnim *pa = anim;
+    long nref = ResNumRefs((Id)REFID((ulong)ref)), item = REFINDEX(ref);
+    float ft, f = 0;
+    if (!pa || nref <= 0 || pa->frame_time <= 0) {
+        *len = 1;
+        return 0;
+    }
+    ft = pa->frame_time / 250.0f;
+    if (pa->frame >= 0) {
+        long into = (long)(pa->last_time - (pa->next_time - (ulong)(long)pa->frame_time));
+        if (into > 0)
+            f = into >= pa->frame_time ? 1.0f : (float)into / pa->frame_time;
+    }
+    *len = nref * ft;
+    return (item + f) * ft;
 }

@@ -39,6 +39,7 @@ extern int port_frame_us;               /* shortest game frame in microseconds (
 extern int port_highfps_fix;            /* projectile hit test fixed for high frame rates */
 /* port_mouselook: the controls style, 0 Vanilla (the original), 1 Advanced (mouselook) */
 extern int port_mouselook, port_mouselook_sens, port_mouselook_invert;
+extern int port_mouselook_maxturn;      /* degrees a second the mouse turns the view at most (0: no limit) */
 extern int port_auto_targcam;           /* left screen shows the target camera for a new target */
 extern int port_map_cone;               /* maps shade the view cone (mapcone.c) */
 extern int port_map_enemies;            /* goggles' screens hidden: the map's enemies (mapcone.c) */

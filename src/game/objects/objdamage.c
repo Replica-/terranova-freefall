@@ -27,7 +27,8 @@
  *  - static_288040 with entity 0 frees nothing but still decrements the count;
  *  - objdmg_credit calls mstat_2C701C for a kill even when nobody gets the credit (who = 0);
  *  - objdmg_systems divides by the subsystem maximum (and maximum / 8) without a zero test,
- *    static_286794 gives NULL records for other classes and objdmg_status_str reads them;
+ *    static_286794 gives NULL records for other classes and objdmg_status_str reads them
+ *    (TN_LOWMEM, docs/BUGS.md G49);
  *  - objdmg_systems keeps its weights in short w[8]: more subsystems overwrite its other
  *    locals (modelled with a raw frame, up to 20 subsystems);
  *  - obj_damage keeps the part shares in uchar pct[4]: parts 4..7 read the next local (the
@@ -36,7 +37,8 @@
  *    subsystem pointer (not reproduced; class 4 objects take the part count from their record);
  *  - obj_damage's class 0 branch (mask 1, 100 % to part 0) is dead: the original tests the
  *    flags of the table address computation instead of the class;
- *  - obj_damage reads the armour byte +0x14 through a NULL pointer for class 3 (aircraft).
+ *  - obj_damage reads the armour byte +0x14 through a NULL pointer for class 3 (aircraft) when
+ *    the records come from static_286794 (a blast; TN_LOWMEM, G49).
  */
 #include "g2_b2.h"
 #include "g3_c.h"      /* instsim_288554, damage_27D540 (owner g3c) */
@@ -297,6 +299,7 @@ void objdmg_status_str(uchar *out, long ent)
         return;
     }
     static_286794((short)ent, &parts, &sys, &np, &nsys, &armor, &wl, &nw);
+    parts = TN_LOWMEM(parts);           /* none for classes above 4: DOS low memory (docs/BUGS.md G49) */
     out[0] = part_letter(parts);
     if (ENT(ent)->cls == 1) {
         for (i = 1; i < np; i++)
@@ -528,6 +531,7 @@ void obj_damage(long victim_, long attacker_, long dtype_, uchar *parts, long np
     objdmg_hit_flag = 1;
     if (mode == 0 || amount == 0 || sys == NULL)
         return;
+    armor = TN_LOWMEM(armor);           /* an aircraft's by static_286794: none, DOS low memory (G49) */
     if (victim == game_player_entity && game_441366 != 0)
         return;
     if (game_396E18 != 0 && game_396E18 != 2 && victim == game_player_entity)

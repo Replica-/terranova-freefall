@@ -14,7 +14,7 @@ Terra Nova draws its world on the processor, into a 256-colour picture that the 
 2. **Drawing it on the card** (SDL_gpu on Direct3D 12): perspective-correct texturing with a depth buffer and floating-point positions, so nothing swims or wobbles; the game's square texels close up with smoothed edges, full-colour mipmaps with 8x anisotropic filtering further away; light blended smoothly between the game's light levels; fog per pixel by real distance; the far land built from the map's heights; rain and snow as thousands of particles in the world; effects-pack explosions and smoke in their own colours and alpha.
 3. **Putting it together.** A mask from the game's picture says, pixel by pixel, whether the ground, an object, an effect or nothing of the card's shows there, so the game's own drawing order, the cockpit, the HUD, target brackets and everything drawn over the 3D stay exactly where they were. Where the card has nothing (water, units drawn as sprites), the game's own pixel shows.
 
-Turn it on with **O** (the Freefall options), **Display**, **GPU rendering: On** (saved as `screen_renderer=gpu` in `tnfree.ini`). It is experimental, needs Direct3D 12 (DXIL shaders; Vulkan comes later) and always uses full colour. Every change is checked against a deterministic baseline of all 39 campaign missions (`tools/baseline.py`): with GPU rendering off, the pictures stay identical to the original renderer's.
+It is on by default: **O** (the Freefall options), **Display**, **GPU rendering** (saved as `screen_renderer=gpu` or `software` in `tnfree.ini`). It is experimental, needs Direct3D 12 (DXIL shaders; Vulkan comes later) and always uses full colour. Every change is checked against a deterministic baseline of all 39 campaign missions (`tools/baseline.py`): with GPU rendering off, the pictures stay identical to the original renderer's.
 
 ### Software renderer vs GPU renderer
 
@@ -50,7 +50,28 @@ Snow in Operation Sherwood. Left: the original's dots and short streaks on the s
 | Fog | 16 levels through light tables, a square at a time | Per pixel by real distance, full colour |
 | Rain and snow | Dots and short streaks on the screen | Particles in the world: rain streaks, soft drifting flakes |
 | Explosions and smoke (effects pack) | Through the 256 colours | The pack's own colours and alpha |
-| Status | Complete | **Ground (near and far), fog, weather, textured models and effects.** Units and trees (sprites) and water come next |
+| Explosions and lasers (Special FX) | Sprite animations; lasers as flat bands and dots | Explosions and shot hits made on the card as they happen (fire, smoke, sparks, debris, dust, splashes); lasers as solid beams and HD particles; both light the ground |
+| Status | Complete | **Ground (near and far), fog, weather, textured models, effects, Special FX, the water (reflections, waves, ripples, shallows), and the sky's clouds.** Units and trees (sprites) come next |
+
+### Special FX: dynamic explosions and lasers
+
+With GPU rendering on, **Display**, **Special FX (GPU)** (on by default; `screen_specialfx=on` or `off`) makes the game's explosions and lasers again on the graphics card instead of drawing its sprites and flat bands.
+
+- **Explosions** (a death's fireball, missile and grenade blasts, the big blasts, laser hits on units): each one becomes a flash, a shockwave ring, puffs of fire that burst out, rise and burn out from yellow-hot through orange to soot, sparks that fly and fall, pieces of debris that fly, glow, trail smoke and land, and a column of smoke that billows up and stays for seconds after the game's own animation has ended. All of it is placed in the world and made from the explosion's age and a seed of its own, so no two are alike and it keeps moving smoothly at any frame rate. The fire and smoke are drawn procedurally (no pictures) and fade softly where they meet the ground, instead of being cut off. They are made this way even when the effects pack in use has pictures for them (with Special FX off, the pack's pictures draw them, frame by frame as the game's).
+- **Hits:** the small sprites where a shot lands are made the same way, after the game's look: a hit on the ground throws up clods of dirt, hot sparks of the laser's colour and a puff of dust; a hit in water throws up drops and mist with a ripple; hits on metal throw sparks and dark specks; the red sprays become red drops and mist.
+- **Lasers:** the game draws a shot as two flat bands (a dark outer one and a bright inner one) on the frames it fires, and a spray of dots along its path that streams out, gathers and drains over half a second. Special FX draws both as the game does, frame by frame, in high definition: the beam solid, the game's two bands in their own colours and widths with a hot core down the middle and a soft glow around, and each of the game's dots a crisp glowing particle of its colour where the game puts it, with sparks of the laser's colour where it hits.
+- **Light:** the brightest explosions and laser hits light the ground around them (up to 8 lights at once).
+- The game's logic is untouched: what it sees and decides is the same with Special FX on or off. Special FX is off in the infrared view and in the water's reflections. With it off, the pictures are as before.
+
+![A laser shot: the game's flat red bands and dots on the left, Special FX's smooth bands on the right](docs/images/specialfx-laser.jpg)
+
+The same laser shot in Operation Seagull, frame for frame. Left: the game's laser, flat bands, then a column of red dots. Right: Special FX, the same solid bands, then the same column of dots as glowing particles.
+
+![An explosion's first 0.7 seconds with Special FX: flash, fireball, debris and the smoke column](docs/images/specialfx-explosion.jpg)
+
+An explosion with Special FX: the flash and shockwave, the fireball with debris flying out, the fire burning out into smoke, and the smoke column. (Set off where a laser shot landed, with the test switch `FREEFALL_SFX_TEST`.)
+
+Its cost: with big explosions going off, frame times stay within the run-to-run variation of the same scene with Special FX off (lockstep, mission 3, 1920x1080, 3D resolution 4x, an RTX 3080).
 
 ### Frame rate and smoothness
 
@@ -69,6 +90,9 @@ A steady frame rate isn't enough on its own: on a 120 Hz display, looking around
 - **The display's work per new picture** (mission 3, turning, 2560x1440): 15–22 ms → 8 ms. Mipmaps were being built inside memory the card reads (6 ms a picture), and the layered helmet's art was recoloured on every palette change (4 ms), even when no colour it uses had changed.
 - **Frame pacing:** each game frame is shown once, for exactly its 2 refreshes at 60 fps on 120 Hz. Frames shown for their 2 refreshes while turning: 80% → 99% (3D resolution off), 50% → 80% (6x).
 - **Mouse look, even per frame:** each frame takes exactly one frame's worth of mouse movement, read straight from SDL's input queue with each move's timestamp. Before, the moves reached the game only when the display thread read events after its present, which on a full screen waits for the flip, so a frame got no new movement or double. With the frame rate steady at 60, the view still turned in uneven steps. Measured headless with a 1 kHz test mouse: the turn per frame went from 180–648 (2–11 frames a second off by 25% or more) to 360–504 (none).
+- **Every picture is a real one:** an experiment that showed the last picture slid by the mouse between the game's frames (turned at the display's rate, with a wider view for its edges) is kept as a test switch only (`FREEFALL_ML_LATE=1`, `FREEFALL_LAYOUT=1`) and is off: a slid picture is not what the game would draw, so smoothness comes from drawing real frames faster, by moving the drawing onto the graphics card.
+- **Turn speed limit:** the mouse turns the view at most `mouse_maxturn` degrees a second (tnfree.ini, 540 by default, 0 for no limit), measured in real time from each move's own timestamp, so it is the same at any frame rate.
+- **The pointer is the system's:** in menus and on the HUD the game's pointer is drawn by Windows as the mouse cursor, so it moves with the mouse at the mouse's own rate, not the game's frames (`FREEFALL_HW_CURSOR=0`: the game draws it, as before).
 
 **Terra Nova: Strike Force Centauri** (Looking Glass Technologies, 1996) for modern Windows, built from a complete decompilation of the game into C.
 
@@ -128,6 +152,9 @@ The most useful command-line options (the full list is in the player guide):
 | `--cd DIR` | The contents of the game CD, or the CD image, if Freefall does not find them by itself |
 | `--preset classic\|vanilla+\|freefall` | Start with that preset |
 | `--mission N` | A new campaign starts at mission N |
+| `--play N` | Straight into mission N (testing): no movies, menus, briefing or outfitting, the default equipment; the game quits when the mission ends |
+| `--play test` | Straight into a test battle: the Random Scenario Builder's mission with every unit slot full (30 enemy units), on map 3 (trees, buildings, roads); `--play test,N` picks map N (0 to 14; 0 is an arena where a firefight starts within seconds) |
+| `--play calm` | Straight into a quiet test: the same builder's mission with only three enemies, one of each kind (a squad, a vehicle and an aircraft, not the test battle's types), on map 11 (a pale rocky world under a green sky, with a lake and alien plants); `--play calm,N` picks map N (7: a red desert with a base and landing pads) |
 | `--bench` | Run the built-in benchmark |
 | `--check` | Only load and check the original data, then exit |
 

@@ -420,6 +420,23 @@ extern int port_obj_dist, port_enemy_dist;
  * the animation anim (an ActAnim) of the effect object slot as a frame in hdr (0x1C bytes), and
  * its width in the world (scale: the frame's; bigger for some deaths); 0 when the pack has none */
 int port_fx_frame(void *anim, long slot, long ref, uchar *orig, uchar *hdr, fix *scale);
+void port_fx_dump(long ref);            /* FREEFALL_FX_DUMP: the animation of ref written out */
+/* "Special FX" (port/mods/specialfx.c), in the sharp view with GPU rendering: the effect object
+ * slot's animation anim showing frame ref, scale wide, at (x, y, z), made by the graphics card
+ * (1: the game draws nothing); a tracer's beam from a to b of colour c (1: made) */
+int port_sfx_sprite(void *anim, long slot, long ref, fix scale, fix x, fix y, fix z);
+int port_sfx_beam(fix ax, fix ay, fix az, fix bx, fix by, fix bz, int c);
+/* ... sfx.c, the game's logic: a shot (sfx_28D730) from (x, y, z) to (nx, ny, nz), its colour and
+ * its kind; the particle group h made (sfx_28D368) is a shot's when shot (port_sfx_shot_ptc set
+ * while a shot makes its particles), and the sharp view draws such a group's particles in high
+ * definition while Special FX is on (port_sfx_ptc_hd; drawobj.c sets port_sfx_dots around it and
+ * particle.c hands each particle to port_sfx_dot).  They only note: nothing of the game's changes */
+void port_sfx_shot(fix x, fix y, fix z, fix nx, fix ny, fix nz, int color, int kind);
+extern int port_sfx_shot_ptc;
+void port_sfx_ptc(long h, int shot);
+int port_sfx_ptc_hd(long h);
+extern int port_sfx_dots;
+int port_sfx_dot(long x, long y, fix w, int c, fix cx, fix cy, fix sx, fix sy);
 /* ... sfx.c: the effect object slot (its animation anim) was made for the death of an object of
  * class cls (-1: not a death), the entity ent; class 0: its type, model ref and width w, broken 1
  * a plant that broke (its broken picture stays) or 2 whose broken picture went (ref that picture);
@@ -429,6 +446,7 @@ void port_fx_death(long slot, void *anim, long cls, long type, long ref, fix w, 
 /* ... drawobj_29BE78: that picture (bits) drawn at (x0, y0) w x h, see-through by its alpha,
  * through clut (NULL none); 0 when bits is not it */
 int port_fx_blit(const uchar *bits, long x0, long y0, long w, long h, const uchar *clut);
+int port_water_obj_live(void);          /* rndsky.c: an object caught for its water reflection */
 /* "Objects pack" (port/mods/effects.c): in the sharp view, the pack's picture for the frame ref (a
  * tree, a bush, a rock) as a frame in hdr; 0 when the pack has none */
 int port_obj_frame(long ref, uchar *orig, uchar *hdr);
@@ -519,6 +537,13 @@ ulong port_tc_smoke_rgb(ulong v, ulong rgb);    /* ... its full colour rgb under
 extern ulong port_tc_pal[256];          /* the palette as 0xRRGGBB (the pass's) */
 void port_tc_sky_row(long row, ulong *io, const uchar *hi, long w);
 void port_tc_sky_rows(long y0, long y1, ulong *plane, const uchar *base, long w, const uchar *rows, int thread);
+/* GPU rendering: the clouds on the card (truecol.c, gpuland.h port_gl_sky): a row's values, the
+ * softened clouds, a pixel's colour worked out here; port_tc_gl the main view's capture (sharp3d.c,
+ * NULL: the clouds worked out here) */
+void port_tc_sky_params(long row, float *o);
+const ulong *port_tc_sky_soft(const short **fine, ulong *key);
+ulong port_tc_sky_at(long row, long x);
+extern void *port_tc_gl;
 /* the sun for the glow (fixang): its heading a and pitch b from the view's as rndsky_2A80FC
  * places it, its height above the land elev, the horizon's pitch from the view's; the camera's
  * half_w, half_h, zx, zy; ok 0: no sun (night, no sky) */

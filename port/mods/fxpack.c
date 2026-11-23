@@ -581,7 +581,7 @@ int port_obj_loaded(void)
  * holding any of the folders Effects, Objects, Cockpits and Arms: a pack of each of those kinds,
  * named as the set.  A folder comes before a zip of the same name.  Zips are read as they are
  * (modzip.c). */
-static const char *const kinds[4] = { "Effects", "Objects", "Cockpits", "Arms" };
+static const char *const kinds[5] = { "Effects", "Objects", "Cockpits", "Arms", "Ground" };
 
 static int is_dir(const char *path)     /* a folder, or a zip's top or a folder in it */
 {
@@ -617,12 +617,12 @@ int port_mod_sets(char out[][64], int max)
                 ;
             if (j < m)
                 continue;                           /* a folder of that name came first */
-            for (k = 0; k < 4; k++) {
+            for (k = 0; k < 5; k++) {
                 snprintf(p, sizeof p, "%s/%s%s/%s", port_mods_dir, all[i], zip ? ".zip" : "", kinds[k]);
                 if (is_dir(p))
                     break;
             }
-            if (k < 4)
+            if (k < 5)
                 snprintf(out[m++], 64, "%s", all[i]);
         }
     }
@@ -695,6 +695,12 @@ int port_fx_packs(char out[][64], int max)
 int port_obj_packs(char out[][64], int max)
 {
     return list_packs("Objects", out, max);
+}
+
+/* ... the ground packs (hdground.c) */
+int port_ground_packs(char out[][64], int max)
+{
+    return list_packs("Ground", out, max);
 }
 
 /* ... the cockpit packs (cockpitpack.c) */

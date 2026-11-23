@@ -29,11 +29,13 @@
 #include "2d_tmap.h"
 
 #ifndef TN_WATCOM_ABI
-/* the GPU ground (port/video/gpuland.c): the terrain's pixels noted while it is drawn */
-extern unsigned short *port_gl_sh;
+/* the GPU ground (port/video/gpuland.c): the terrain's pixels noted while it is drawn, and a
+ * picture the card draws there before (port_gl_fxsh: an effect, an objects pack's) is behind */
+extern unsigned short *port_gl_sh, *port_gl_fxsh;
 extern const unsigned char *port_gl_sh_base;
 extern unsigned short port_gl_sh_val;   /* 0x100 the ground, 0x200 an object */
-#define GL_NOTE(q) do { if (port_gl_sh) port_gl_sh[(q) - port_gl_sh_base] = (unsigned short)(port_gl_sh_val | *(q)); } while (0)
+#define GL_NOTE(q) do { if (port_gl_sh) { long gl_i_ = (long)((q) - port_gl_sh_base); \
+        port_gl_sh[gl_i_] = (unsigned short)(port_gl_sh_val | *(q)); if (port_gl_fxsh) port_gl_fxsh[gl_i_] = 0; } } while (0)
 #else
 #define GL_NOTE(q) ((void)0)
 #endif

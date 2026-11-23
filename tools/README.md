@@ -10,5 +10,6 @@
 | `build-shaders.sh` | Compiles the screen filter shaders |
 | `menu-wide.py` | Makes the wide main menu's own art parts |
 | `cockpit-kit.py` | For mod makers: makes a 16:9 cockpit starter kit from your own game files |
+| `hdground.py`, `hdeffects.py` | For mod makers: redraw the game's ground textures and effect animations in high definition with Fooocus (`docs/modding/GROUND-PACKS.md`, `docs/modding/EFFECT-PACKS.md`) |
 | `mkimage.py`, `le_image.py` | Read `__FF.EXE` and write the program images the tests use (`le_image.py` is from TN_SFC_improved, MIT) |
 | `tn.py`, `funcs.py` | Helpers for studying the original code: disassembly with labels, function starts in a range |

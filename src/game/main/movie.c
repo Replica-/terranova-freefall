@@ -214,6 +214,7 @@ void intro_2DC0FC(void *smk)
 /* ------------------------------------------------------------------ 0x2DC254 */
 #ifndef TN_WATCOM_ABI
 extern int port_lockstep;               /* port/test/lockstep.c */
+extern long port_play_mission;          /* --play N: straight into a mission (lockstep.c) */
 extern volatile int port_quit_requested;  /* the window was closed (port/core/platform.c) */
 int port_ms_skip_movie(void);           /* Mission Selector: on the way to the outfitting (port/ui/missions.c) */
 #endif
@@ -230,10 +231,11 @@ long intro_2DC254(long movie, long input)
     if (!movie || ff_options[0xA4])
         return 0;
 #ifndef TN_WATCOM_ABI
-    if (port_lockstep || port_quit_requested || port_ms_skip_movie())
+    if (port_lockstep || port_play_mission || port_quit_requested || port_ms_skip_movie())
         return 1;                       /* frame comparison runs, or the window was closed (P89):
                                          * no movies, as if stopped; the Mission Selector's
-                                         * Play Mission skips them on its way to the outfitting */
+                                         * Play Mission skips them on its way to the outfitting;
+                                         * --play none */
 #endif
     if (snd_channels) {
         snd_stop_looping();

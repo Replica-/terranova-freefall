@@ -101,15 +101,25 @@ static const char *music_names[NMUSIC] = { "General MIDI", "SoundFont (AWE32)", 
 
 /* ------------------------------------------------------------------ Mod set: the same name for the
  * cockpit, arms, effects and objects packs (a mod's folders: Mods/<name>.zip, fxpack.c) */
-static char *kind_pack(int k) { return k == 0 ? port_ck_pack : k == 1 ? port_arms_pack : k == 2 ? port_fx_pack : port_obj_pack; }
+static char *kind_pack(int k)
+{
+    return k == 0 ? port_ck_pack : k == 1 ? port_arms_pack : k == 2 ? port_fx_pack : k == 3 ? port_obj_pack : port_ground_pack;
+}
+
+static int kind_packs(int k, char out[][64], int max)
+{
+    return k == 0 ? port_ck_packs(out, max) : k == 1 ? port_arms_packs(out, max) : k == 2 ? port_fx_packs(out, max) :
+           k == 3 ? port_obj_packs(out, max) : port_ground_packs(out, max);
+}
+#define KINDS 5
 
 /* the Mods folder's sets and each kind's packs, read again at most once a second (P135: the
  * preset and the mod set were worked out from the folder and its zips several times each time
  * the screen was drawn: hundreds of directory listings a second) */
 static struct {
     uint64_t at;                        /* when they were read (0: read them again) */
-    int nsets, n[4], nmusic;
-    char sets[32][64], packs[4][64][64], music[32][64];    /* music: the music packs (Music/) */
+    int nsets, n[KINDS], nmusic;
+    char sets[32][64], packs[KINDS][64][64], music[32][64];    /* music: the music packs (Music/) */
 } mods;
 
 static void mods_read(void)
@@ -120,9 +130,8 @@ static void mods_read(void)
         return;
     mods.at = now ? now : 1;
     mods.nsets = port_mod_sets(mods.sets, 32);
-    for (k = 0; k < 4; k++)
-        mods.n[k] = k == 0 ? port_ck_packs(mods.packs[k], 64) : k == 1 ? port_arms_packs(mods.packs[k], 64) :
-                    k == 2 ? port_fx_packs(mods.packs[k], 64) : port_obj_packs(mods.packs[k], 64);
+    for (k = 0; k < KINDS; k++)
+        mods.n[k] = kind_packs(k, mods.packs[k], 64);
     mods.nmusic = port_music_packs(mods.music, 32);
 }
 
@@ -136,8 +145,7 @@ static int kind_has(int k, const char *name)
         n = mods.n[k];
     } else                              /* (P137: help.c asks on the game's thread too, as H opens
                                          * the help: not the main thread's list, it may be being read) */
-        n = k == 0 ? port_ck_packs(own, 64) : k == 1 ? port_arms_packs(own, 64) : k == 2 ? port_fx_packs(own, 64) :
-            port_obj_packs(own, 64);
+        n = kind_packs(k, own, 64);
     for (i = 0; i < n; i++)
         if (!SDL_strcasecmp(l[i], name))
             return 1;
@@ -147,7 +155,7 @@ static int kind_has(int k, const char *name)
 static int modset_is(const char *name)  /* every pack is name's (Off where that kind has none) */
 {
     int k;
-    for (k = 0; k < 4; k++)
+    for (k = 0; k < KINDS; k++)
         if (SDL_strcasecmp(kind_pack(k), name[0] && kind_has(k, name) ? name : ""))
             return 0;
     return 1;
@@ -156,7 +164,7 @@ static int modset_is(const char *name)  /* every pack is name's (Off where that 
 static void modset_set(const char *name)
 {
     int k;
-    for (k = 0; k < 4; k++)
+    for (k = 0; k < KINDS; k++)
         SDL_snprintf(kind_pack(k), sizeof port_fx_pack, "%s", name[0] && kind_has(k, name) ? name : "");
 }
 
@@ -820,7 +828,8 @@ static const Page pages[PG_KEYS] = {
           { G_BUTTONS, SRC_SCR, S_WIDE, 0, "Widescreen", ONOFF },
           { G_BUTTONS, SRC_SCR, S_SCALE, 0, "Scaling", "Fit|Sharp" },
           { G_BUTTONS, SRC_SCR, S_AA, 0, "Anti-aliasing", "Off|FXAA" },
-          { G_BUTTONS, SRC_SCR, S_GPULAND, 0, "GPU rendering (experimental)", ONOFF }, { G_PANEL }, { G_PREVIEW }, { G_END } },
+          { G_BUTTONS, SRC_SCR, S_GPULAND, 0, "GPU rendering (experimental)", ONOFF },
+          { G_BUTTONS, SRC_SCR, S_SFX, 0, "Special FX (GPU)", ONOFF }, { G_PANEL }, { G_PREVIEW }, { G_END } },
         { { G_SLIDER, SRC_SCR, S_BRIGHT, 0, "Brightness" },
           { G_SLIDER, SRC_SCR, S_GAMMA, 0, "Gamma" },
           { G_SLIDER, SRC_SCR, S_CONTRAST, 0, "Contrast" },
@@ -862,7 +871,8 @@ static const Page pages[PG_KEYS] = {
           { G_PICK, SRC_SCR, S_CKPACK, 0, "Cockpit mod" },
           { G_PICK, SRC_SCR, S_ARMS, 0, "Arms mod" },
           { G_PICK, SRC_SCR, S_EFFECTS, 0, "Effects mod" },
-          { G_PICK, SRC_SCR, S_OBJPACK, 0, "Objects mod" }, { G_END } },
+          { G_PICK, SRC_SCR, S_OBJPACK, 0, "Objects mod" },
+          { G_PICK, SRC_SCR, S_GROUNDPACK, 0, "Ground mod" }, { G_END } },
         { { G_BUTTONS, SRC_SCR, S_HMOTION, 0, "Dynamic helmet", ONOFF }, { G_END } } },
 };
 static const Group boxes[4] = { { G_BOX, SRC_BOX, BX_KEYS }, { G_BOX, SRC_BOX, BX_CLOSE },

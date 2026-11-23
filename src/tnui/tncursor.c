@@ -87,7 +87,7 @@ void cursor_save_under(TnCursor *c, LGPoint pos, grs_canvas *canvas, TnSaveUnder
     if (!su)
         su = &tnm_su;
 #ifndef TN_WATCOM_ABI
-    if (port_wide_ptr || port_wide_cursor) {    /* the display draws it (platform.c) */
+    if (port_wide_ptr || port_wide_cursor || port_hw_cursor) {  /* the display or the system draws it (platform.c) */
         su->drawn = 0;
         return;
     }

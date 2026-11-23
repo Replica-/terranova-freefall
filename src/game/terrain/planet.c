@@ -103,6 +103,12 @@ long PlanetUse(void *fname)
     ResExtract(0x2D, idx);
     for (i = 0; i < planet_tex_count; i++)
         planet_tex[i] = planet_res30 + (idx[i] << 12);
+#ifndef TN_WATCOM_ABI
+    {   /* "Ground mod" (port/mods/hdground.c): the textures as loaded, before the rain marks them */
+        extern void port_hd_planet(uchar *const *tex, long n);
+        port_hd_planet(planet_tex, planet_tex_count);
+    }
+#endif
     planet_res31 = planet_2995E8(ResSize(0x31));
     ResExtract(0x31, planet_res31);
     planet_tex_rows = (uchar **)planet_2995E8(planet_tex_count * 4);
@@ -201,6 +207,12 @@ int planet_299E04(void)
 {
     grd_gamma_on = 1;
     gr_set_pal(0x100 - planet_pal_count, planet_pal_count, planet_pal);
+#ifndef TN_WATCOM_ABI
+    {   /* "Ground mod" (port/mods/hdground.c): the planet's textures' keys, by its whole palette */
+        extern void port_hd_planet_pal(const uchar *pal);
+        port_hd_planet_pal(grd_pal);
+    }
+#endif
     if (grd_ipal)
         ipal_update();
     else

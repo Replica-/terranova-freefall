@@ -40,7 +40,7 @@ long port_fog_obj = -1;                 /* the infrared: the object being drawn'
 uchar port_fog_tab[17][256];
 const uchar *port_fog_rows[17];         /* the caster's ring: its haze row through each level */
 const uchar *port_fog_row0;             /* ... the haze row itself (True colour) */
-volatile int port_fog_cols;             /* colras.c draws the caster's columns fogged */
+volatile int port_fog_cols;             /* colras.c draws the caster's columns fogged (2: no True colour marks) */
 ushort port_fog_f[4096];                /* per column (sharp3d.c MAX_COLS) its fog, 0..0x1000 */
 uchar port_fog_dd[8][8];                /* 8 x 8 dither thresholds, 0..255 */
 

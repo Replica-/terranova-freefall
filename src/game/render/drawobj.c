@@ -276,10 +276,15 @@ void drawobj_29AF98(GameEntity *e, uchar *buf)
                 uchar hdr[0x1C];
                 fix sc = d->scale;
                 int r = 0;
+                if (e->cls == 6)
+                    port_fx_dump(d->ref);   /* (FREEFALL_FX_DUMP: its frames written out, effects.c) */
                 if (port_s3d_on && e == &port_burn_ent) {
                     burn_draw(e, d->scale, shade);
                     r = -1;
-                } else if (port_s3d_on)
+                } else if (port_s3d_on && e->cls == 6 &&
+                           port_sfx_sprite(*(void **)(CLS6(e->slot) + 6), e->slot, d->ref, d->scale, e->x, e->y, e->z))
+                    r = -1;                 /* "Special FX" makes it (port/mods/specialfx.c) */
+                else if (port_s3d_on)
                     r = e->cls == 6 ? port_fx_frame(*(void **)(CLS6(e->slot) + 6), e->slot, d->ref, p, hdr, &sc) :
                                       port_obj_frame(d->ref, p, hdr);
                 if (r) {
@@ -1492,6 +1497,11 @@ void drawobj_29DE8C(GameEntity *e)
         c1 = (uchar)(r[0x18] + 6);
         w1 = 0x200;
     }
+#ifndef TN_WATCOM_ABI
+    /* "Special FX": a beam of light instead (port/mods/specialfx.c) */
+    if (port_s3d_on && port_sfx_beam(e->x, e->y, e->z, D32(r, 0xC), D32(r, 0x10), D32(r, 0x14), r[0x18]))
+        return;
+#endif
     if (w1 != 0)
         drawobj_29D2B0(e->x, e->y, e->z, D32(r, 0xC), D32(r, 0x10), D32(r, 0x14), w1, c1);
     drawobj_29D2B0(e->x, e->y, e->z, D32(r, 0xC), D32(r, 0x10), D32(r, 0x14), w2, c2);
@@ -1507,6 +1517,10 @@ void drawobj_29DF38(GameEntity *e)
 
     if (D32(r, 0xA) == -1)
         return;
+#ifndef TN_WATCOM_ABI
+    /* a shot's: "Special FX" draws its particles in high definition (specialfx.c port_sfx_dot) */
+    port_sfx_dots = port_s3d_on && port_sfx_ptc_hd(D32(r, 0xA));
+#endif
     mt[0] = m[2];
     mt[1] = m[0];
     mt[2] = m[1] * 24;
@@ -1525,6 +1539,9 @@ void drawobj_29DF38(GameEntity *e)
     } else
         probe = 0;
     particle_2A56A8(D32(r, 0xA), mt, t, ff_cam.half_w, ff_cam.half_h, ff_cam.half_w, ff_cam.half_h, 0);
+#ifndef TN_WATCOM_ABI
+    port_sfx_dots = 0;
+#endif
     if (probe) {
         ff_cam.probe_save = *ff_cam.probe_ptr;
         *ff_cam.probe_ptr = 0xFF;

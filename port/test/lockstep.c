@@ -398,6 +398,36 @@ static void take_shots(void)
     }
 }
 
+/* --play N (main.c): straight into mission N in real time, as the frame comparison runs start one
+ * (the shell's script stopped at the first frame, the mission loaded with its default equipment:
+ * no movies, menus, briefing or outfitting).  Its end has no shell to go back to: the game quits */
+long port_play_mission;
+
+void port_play_frame(void)
+{
+    static unsigned long n;
+    static int was_in;
+    if (!port_play_mission || port_lockstep)
+        return;
+    if (n == 0) {
+        extern long port_play_test;
+        long port_play_test_setup(void);
+        mission = port_play_test >= 0 ? port_play_test_setup() : port_play_mission;    /* playtest.c */
+        port_log("--play: mission %ld\n", mission);
+        start_mission_part1();
+    } else if (n == 1)
+        start_mission_part2();
+    else {
+        int in = *(volatile unsigned char *)port_ptr(IN_MISSION);
+        if (was_in && !in) {
+            port_log("--play: the mission ended\n");
+            port_request_quit();
+        }
+        was_in = in;
+    }
+    n++;
+}
+
 /* GameTimeFrame, first thing (instead of the frame rate limit) */
 void port_lockstep_frame(void)
 {

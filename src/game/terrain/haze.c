@@ -51,10 +51,7 @@ static fix fmul(fix a, fix b)
  * a 64-bit C division went on with a truncated value). */
 static fix fdiv(fix a, fix b)
 {
-    fix r;
-    long hi = a >> 16;
-    __asm__ volatile("idivl %3" : "=a"(r), "+d"(hi) : "0"((long)((ulong)a << 16)), "rm"(b) : "cc");
-    return r;
+    return fix_idiv64(a >> 16, (ulong)a << 16, b);     /* (the handler's result, no exception) */
 }
 
 static long iabs(long v) { return v < 0 ? -v : v; }
@@ -161,6 +158,16 @@ int port_hz_water(uchar *c)
 /* "Fog" (port/video/fog.c): this drawing is fogged; the fog of the last point and of the point just
  * projected (0..0x1000), the last ring drawn */
 static int hz_fog;
+/* ... its pixels noted for True colour: not when the card draws the far land (gpufar.c): where
+ * the card's land shows the full colour is not shown (truecol.c), and where it has none (past its
+ * last band, by far water) the game's fogged colours are close enough */
+static int hz_fog_tc;
+/* the card draws the far land (hz_fog_tc 0) and this is smooth: the rings under the near ground's
+ * polygons (hz_span below hz_r0) are covered by them, so their columns are one colour each, noted
+ * as the ground (colras.c port_col_plain), not textured and fogged pixel by pixel */
+int port_col_plain;
+extern int port_gl_capturing;
+extern volatile int port_gl_ok;
 static long hz_lf, hz_pf, hz_fog_end;
 static long hz_pmx, hz_pmy;             /* the point just projected, on the map (haze_2B4198) */
 
@@ -191,7 +198,7 @@ static void hz_span(long col, uchar *cc, long sh)
     long hw;
     uchar *land = NULL;
     fix y0, y1, ly = hz_lasty, sy = hz_sy;
-    if (hz_fog)
+    if (hz_fog && !port_col_plain)
         hz_fog_cols(col);
     if (port_s3d_on && hz_lcell && hz_is_water(cc)) {
         hw = MAP_CELL_H(cc);
@@ -834,7 +841,7 @@ static void hz_runs_begin(void)
     hz_k.rows = strip_rows;
     hz_k.shade = planet_shade;
     hz_k.fog = hz_fog;
-    hz_k.tc = port_tc_on;
+    hz_k.tc = port_tc_on && hz_fog_tc;
     hz_k.tc_base = port_tc_base;
     hz_k.tc_row = port_tc_row;
     hz_k.tc_info = port_tc_info;
@@ -1037,8 +1044,15 @@ static int hz_open(void)
             return 1;
     return 0;
 }
+static void hz_plain_span(long col, uchar *cc, long sh)
+{
+    port_col_plain = 1;
+    hz_span(col, cc, sh);
+    port_col_plain = 0;
+}
 #define HZ_SPAN(col, cc, sh) \
-    (hz_smooth && (hz_ring >= hz_r0 || hz_open()) ? hz_smooth_span(col, sh) : hz_span(col, cc, sh))
+    (hz_smooth && (hz_ring >= hz_r0 || hz_open()) ? hz_smooth_span(col, sh) : \
+     hz_smooth && !hz_fog_tc ? hz_plain_span(col, cc, sh) : hz_span(col, cc, sh))
 #else
 #define HZ_SPAN(col, cc, sh) haze_2B3E9C(col, *(long *)(cc), sh)
 #endif
@@ -1992,10 +2006,12 @@ void haze_2B5484(FfCamera *cam, FfView *view, void *strips)
     /* "Fog" (port/video/fog.c): through the fog colours, no farther than the fog's end (in the
      * infrared too: there through the camera's colour table, port_fog_level) */
     hz_fog = port_fog_on && (!hz_clut || port_fog_ir) && !strip_mark && hz_ncols <= 4096;
+    hz_fog_tc = !(port_gl_capturing && port_gl_ok && !hz_clut && !grd_canvas->gc.fill_type &&
+                  (ff_cam.g_5c == 1 || ff_cam.g_5c == 2));
     if (hz_fog) {
         port_fog_view(&hz_cam);
         hz_fog_end = port_fog_ring();
-        port_fog_cols = 1;
+        port_fog_cols = hz_fog_tc ? 1 : 2;  /* (2: colras.c notes nothing for True colour) */
     }
     if (hz_smooth)                      /* (with hz_fog) */
         hz_runs_begin();

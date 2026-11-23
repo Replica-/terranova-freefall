@@ -273,6 +273,7 @@ uchar weapon_use_ammo(long ent, uchar *w, long n)
         return 0;
     if (static_286794((short)ent, &parts, &hp, &np, &v, &store, &wl, &nw)) {
         long i, cnt = 0;
+        store = TN_LOWMEM(store);       /* an aircraft has none: DOS low memory (docs/BUGS.md G49) */
         for (i = 0; i < nw; i++) {
             uchar r;
             if (wl + i * 15 == w)

@@ -48,9 +48,8 @@ static fix fmul(fix a, fix b)
  * divide-error handler then gives the original handler's result) */
 static long idiv64(long long n, long d)
 {
-    long q, hi = (long)(n >> 32);
-    __asm__ volatile("idivl %3" : "=a"(q), "+d"(hi) : "0"((long)n), "rm"(d) : "cc");
-    return q;
+    long long tn_divdi3(long long n, long long d);     /* (idiv64.c: the handler's result, no exception) */
+    return (long)tn_divdi3(n, d);
 }
 
 /* From (x0,y0,z0) to (x1,y1,z1) in view space, radius r: a vector u across the segment (from

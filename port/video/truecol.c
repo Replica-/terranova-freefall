@@ -61,12 +61,17 @@ ulong port_tc_pal[256];
  * kinds: smoke discs << 16 | their table << 8 instead, rndsky.c tc_smoke_note); after
  * the pass its full colour (0xFE000000 | RGB) or 0 (the game's colour).  From the system, not
  * the heap: the game thread's heap stays as without it (frame comparisons, lockstep.c) */
-static ulong *plane[3];
-static size_t plane_n[3];
-static uchar rows_of[3][TC_ROWS];       /* the rows with full colours (the others: none at all) */
+static ulong *plane[PORT_S3D_FRAMES];
+static size_t plane_n[PORT_S3D_FRAMES];
+static uchar rows_of[PORT_S3D_FRAMES][TC_ROWS];       /* the rows with full colours (the others: none at all) */
 static ulong *cur;
 static int cur_w, cur_h;
 static long tc_fog = -1;                /* the fog colour (fog.c), -1: no fog this drawing */
+/* GPU rendering: the clouds are the card's (gpuland.h port_gl_sky): the plane marks their pixels
+ * PORT_TC_GPU and the rows' values go with the main view's capture (port_tc_gl, sharp3d.c) */
+void *port_tc_gl;
+static int tc_gpu;
+static float tc_gpu_rows[TC_ROWS * PORT_GL_SKYROW];
 
 /* the glow: the sun's place on the picture (angles from the view, radians), the colour */
 static int glow_on;
@@ -243,18 +248,37 @@ static void tc_part(void *arg, int part, int thread)
     int y0 = part * 16, y1 = y0 + 16 < cur_h ? y0 + 16 : cur_h, y, x, W = cur_w;
     ulong fogc = tc_fog >= 0 ? port_tc_pal[tc_fog] : 0;
     (void)arg;
-    port_tc_sky_rows(y0, y1, cur, port_tc_base, W, port_tc_row, thread);
+    if (!tc_gpu)
+        port_tc_sky_rows(y0, y1, cur, port_tc_base, W, port_tc_row, thread);
     for (y = y0; y < y1; y++) {
         ulong *o = cur + (size_t)y * W;
         const uchar *hi = port_tc_base + (size_t)y * W;
         int gr = glow_on && glow_row(y);
+        /* GPU rendering: where the card's ground shows (its mask), the full colour is not shown */
+        const uint16_t *gm = tc_gpu ? port_gl_mask_any(port_tc_gl, y) : NULL;
         if (!port_tc_row[y])            /* nothing noted: the display does not look (tc_rows) */
             continue;
         for (x = 0; x < W; x++) {
             ulong v = o[x], k = v >> 24, c;
+            if (gm && (gm[x] & 0x100) && (uchar)gm[x] == hi[x]) {
+                if (v)
+                    o[x] = 0;
+                continue;
+            }
             if (k == 0xFD) {            /* the clouds */
                 c = v & 0xFFFFFF;
                 o[x] = 0xFE000000u | (gr ? glow_px(c, glow_at(x, y, 1)) : c);
+                continue;
+            }
+            if (tc_gpu && k == PORT_TC_SKY) {   /* the card's clouds, but under smoke */
+                if ((v & 0xF0000 ? port_tc_smoke_px(v) : (uchar)v) != hi[x])
+                    o[x] = 0;
+                else if (v & 0xF0000) {
+                    c = port_tc_sky_at(y, x);
+                    c = port_tc_smoke_rgb(v, gr ? glow_px(c, glow_at(x, y, 1)) : c);
+                    o[x] = 0xFE000000u | c;
+                } else
+                    o[x] = PORT_TC_GPU | port_tc_pal[(uchar)v];
                 continue;
             }
             if (k - PORT_TC_FOG > PORT_TC_FILL - PORT_TC_FOG ||
@@ -290,6 +314,22 @@ ulong *port_tc_end(const uchar **rows)
     tc_fog = port_fog_on ? port_fog_colour() : -1;
     if (glow_on)
         glow_tables();
+    tc_gpu = 0;
+    if (port_tc_gl && port_gl_sky_ok) {  /* the clouds on the card */
+        const short *fine;
+        ulong key;
+        const ulong *soft = port_tc_sky_soft(&fine, &key);
+        if (key) {
+            float g[PORT_GL_GLOW] = { glow_on ? 1.0f : 0.0f, (float)cam_hw, (float)cam_hh, (float)cam_zx, (float)cam_zy,
+                                      sun_a, sun_b, horizon_b, sun_low, glow_r / 255.0f, glow_g / 255.0f,
+                                      glow_b / 255.0f, glow_k, tc_fog >= 0 ? 1.0f : 0.0f, 0, 0 };
+            int y;
+            for (y = 0; y < cur_h; y++)
+                port_tc_sky_params(y, tc_gpu_rows + (size_t)y * PORT_GL_SKYROW);
+            port_gl_sky(port_tc_gl, tc_gpu_rows, cur_h, soft, fine, key, g);
+            tc_gpu = 1;
+        }
+    }
     port_parallel(tc_part, NULL, (cur_h + 15) / 16);
     port_tc_on = 0;
     port_tc_info = NULL;

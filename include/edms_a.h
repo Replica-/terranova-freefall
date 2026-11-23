@@ -16,10 +16,9 @@ static inline Q edms_q_mul(Q a, Q b)
 
 static inline Q edms_q_div(Q a, Q b)
 {
-    Q r;
-    int hi = a >> 16;
-    __asm__ volatile("idivl %3" : "=a"(r), "+d"(hi) : "0"((int)((unsigned)a << 16)), "rm"(b) : "cc");
-    return r;
+    long long tn_divdi3(long long n, long long d);     /* (port/core/idiv64.c: the original handler's
+                                                         * result on overflow, no exception) */
+    return (Q)tn_divdi3((long long)a << 16, b);
 }
 
 static inline int edms_q_to_int(Q a)

@@ -32,6 +32,9 @@
 #include "g5_c.h"
 #include "3d_a.h"
 #ifndef TN_WATCOM_ABI
+#include "gpuland.h"
+#endif
+#ifndef TN_WATCOM_ABI
 #include <math.h>
 #endif
 
@@ -485,6 +488,21 @@ void rndsky_2A6B80(long id, fix opacity, fix purity, long color)
 #endif
 }
 
+#ifndef TN_WATCOM_ABI
+/* "Special FX" (port/mods/specialfx.c): translucency table id's colour (0..1) and opacity, as
+ * rndsky_2A6B80 made it; 0 when not known (a table set from outside) */
+int port_sky_trans_rgb(long id, float rgb[3], float *op)
+{
+    if (!sky_tparm_ok[id & 0xFF])
+        return 0;
+    rgb[0] = ((sky_tparm[id & 0xFF][2] & 0x3FF) >> 2) / 255.0f;     /* glomped 10-bit components */
+    rgb[1] = (((sky_tparm[id & 0xFF][2] >> 11) & 0x3FF) >> 2) / 255.0f;
+    rgb[2] = ((((ulong)sky_tparm[id & 0xFF][2] >> 22) & 0x3FF) >> 2) / 255.0f;
+    *op = sky_tparm[id & 0xFF][0] / 65536.0f;
+    return 1;
+}
+#endif
+
 /* 0x2A6BC4 */
 void rndsky_2A6BC4(int id, uchar *tab)
 {
@@ -894,6 +912,51 @@ static unsigned tc_sky_id(int t, int *ok)
         *ok = 0;
     }
     return tcs_n[t];
+}
+
+/* GPU rendering (gpuland.h port_gl_sky): the clouds of row row for the card (PORT_GL_SKYROW
+ * floats, as tc_sky_rowinfo has them: the texel under column 0 and the step a column, in
+ * texels; the haze's share and colour; the finer layer's strength; the kind) */
+void port_tc_sky_params(long row, float *o)
+{
+    TcSkyRow r;
+    tc_sky_rowinfo(row, &r);
+    memset(o, 0, 12 * sizeof *o);
+    if (r.kind == 1) {                  /* the haze alone */
+        o[4] = 1;
+        o[5] = (float)(r.c >> 16 & 0xFF);
+        o[6] = (float)(r.c >> 8 & 0xFF);
+        o[7] = (float)(r.c & 0xFF);
+    } else if (r.kind == 2) {
+        o[0] = (float)((r.u0 + 0x8000) & 0xFFFFFF) / 65536.0f;     /* (the texel's corner: the card
+                                                                     * samples between middles) */
+        o[1] = (float)((r.v0 + 0x8000) & 0xFFFFFF) / 65536.0f;
+        o[2] = (float)r.du / 65536.0f;
+        o[3] = (float)r.dv / 65536.0f;
+        o[4] = (float)r.W / 256.0f;
+        o[5] = (float)r.H[0] / 256.0f;
+        o[6] = (float)r.H[1] / 256.0f;
+        o[7] = (float)r.H[2] / 256.0f;
+        o[8] = (float)r.dm / 256.0f;
+    }
+    o[9] = (float)r.kind;
+}
+
+/* ... the softened clouds and their finer layer, made from key (0: none for this sky) */
+const ulong *port_tc_sky_soft(const short **fine, ulong *key)
+{
+    *fine = sky_tc_fine;
+    *key = sky_tex && sky_tex == sky_tc_tex ? sky_tc_key | 1 : 0;
+    return sky_tc_soft;
+}
+
+/* ... a pixel the card leaves out (smoke over it): its colour as port_tc_sky_row works it out */
+ulong port_tc_sky_at(long row, long x)
+{
+    TcSkyRow r;
+    TcSkyPair p = { -4, 0, 0 };
+    tc_sky_rowinfo(row, &r);
+    return r.kind == 1 ? r.c : r.kind == 2 ? tc_sky_px(&r, x, &p) : 0;
 }
 
 void port_tc_sky_rows(long y0, long y1, ulong *plane, const uchar *base, long w, const uchar *rows, int thread)
@@ -1764,6 +1827,16 @@ static const uchar wf_bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9
  * the green 0xA1, specks along the clouds' edges */
 static uchar wr_lite[0x100], wr_dark[0x100];
 static uchar wr_white = 0xA2;           /* the lightest water colour (the splashes' foam and spray) */
+/* GPU rendering (gpuland.h port_gl_refl): this drawing's marks of the water pixels that mirror the
+ * land, and their colours then (NULL: none); how much of the land shows through each table of
+ * wf_tab (0..255) and per channel (the sky colour's share of the tint) */
+static uint32_t *wr_refl;
+static uchar *wr_note;
+static long wr_rw;
+static uchar wr_gain[16];
+static float wr_rsky[3];
+static int wr_gpu;                      /* ... the water on the card (gpuland.h port_gl_water_gpu): the
+                                         * marks are its pixels, left as drawn here */
 
 static void water_full_tables(void)
 {
@@ -1776,6 +1849,12 @@ static void water_full_tables(void)
     if (game_359708 == 2)
         r = g = b = 0x80;
     color = (r << 2) | (g << 13) | (b << 24);
+    /* table j: the land times clarity + the colour times filter (1 - op of it), op = (16 + 3j) / 64 */
+    wr_rsky[0] = (float)(2.0 / 3 + r / 256.0 / 3);
+    wr_rsky[1] = (float)(2.0 / 3 + g / 256.0 / 3);
+    wr_rsky[2] = (float)(2.0 / 3 + b / 256.0 / 3);
+    for (j = 0; j < 16; j++)
+        wr_gain[j] = (uchar)lround(255.0 * (1 - (16 + 3 * j) / 64.0));
     key = color ^ grd_bpal[0xA2] * 3 ^ grd_bpal[0xAF] * 7 ^ grd_bpal[0x80] * 11;
     if (key == wf_tab_key)
         return;
@@ -1978,6 +2057,51 @@ static void water_full_row(uchar *out, long r, long w)
             c = sh[c];
         out[x] = wf_lt ? wf_lt[c] : c;
     }
+}
+#endif
+
+#ifndef TN_WATCOM_ABI
+/* the GPU ground's water (port/video/gpufar.c): the sky its reflection meets, as water_full_setup
+ * has it: the cloud layer (its colours, its height above the eye, its texel under the eye, its
+ * shades by distance; the warp left out) or a plain sky; the angle the view spans below its middle */
+int port_water_sky(PortGlSky *o)
+{
+    SkyRec *sk = FF_CAM_NOSKY(&ff_cam) || game_35CADC ? NULL : ff_cam.sky;
+    long i, k, fade;
+    fix s, c, cu = 0, cv = 0, zf;
+    ulong u, v;
+    if (!sk)
+        return 0;
+    o->clouds = sk->cloud && !sk->stars && !sky_force;
+    o->flat = !sk->stars ? sk->color & 0xFF : 0;
+    o->span = (float)atan2((double)ff_cam.half_h, fix_mul(ff_cam.zy, 0x11999) / 65536.0);
+    if (!o->clouds)
+        return 1;
+    memcpy(o->cloud, sk->cloud->bits, sizeof o->cloud);
+    fade = (game_442448 >> 24) - 1 == 1 ? 0x20 : 0xA2;
+    for (i = 0; i < 0x100; i++) {
+        o->shade[0][i] = (uchar)i;
+        for (k = 1; k < 11; k++)        /* (the far steps at step 7's shade, as the reflection) */
+            o->shade[k][i] = planet_tab38[((k < 8 ? k : 7) << 8) + i];
+        o->shade[11][i] = (uchar)fade;
+    }
+    for (i = 0; i < 11; i++)
+        o->dist[i] = sky_dist[i] / 256.0f;     /* (measured >> 8, rndsky_2A7078) */
+    if (game_44243F) {
+        fix_sincos((fixang)(sky_phase2 >> 8), &s, &c);
+        cu = s * 30;
+        cv = c * 30;
+    }
+    zf = (game_442445 >> 16) << 16;
+    if (!zf)
+        zf = 0x4000000;
+    zf -= ff_view.z << 3;
+    o->height = zf / 65536.0f;
+    u = ff_view.y + sky_cloud_x + cu;
+    v = ff_view.x + sky_cloud_y + cv;
+    o->u0 = (u & 0xFFFFFF) / 65536.0f;
+    o->v0 = (v & 0xFFFFFF) / 65536.0f;
+    return 1;
 }
 #endif
 
@@ -2359,8 +2483,38 @@ static int water_flat(double X, double Y, double wz)
  * column the rays only get flatter: once one passes over all the land within `across`, the rows
  * above it in that column are not walked (with the water far off, every water pixel's ray was
  * walked to the end, up to 10 ms a frame at 6x) */
+/* the height found last still right: three water pixels near the bottom of the view (as below)
+ * whose rays meet its plane where the map is level water of that height (the walk below took
+ * about 2% of the game thread, twice a drawing, for a height that changes only with the lake in
+ * view) */
+static int water_level_kept(long w, long h)
+{
+    double hw = (ff_view.z - wf_wz) / 65536.0 / WF_HSCALE, X, Y;
+    long r, x, i, n = 0;
+    uchar *bits = grd_canvas->bm.bits;
+    if (!wf_wz_ok || hw <= 0)
+        return 0;
+    for (r = h - 1; r >= wf_r0 && n < 3; r -= 4)
+        for (i = 0; i < 33 && n < 3; i += 8) {
+            x = w / 2 + ((i & 1) ? 1 : -1) * ((i + 1) / 2) * (w / 32);
+            if (x < 0 || x >= w || !sky_water[bits[r * grd_canvas->bm.row + x]] || r < hview_cols[x])
+                continue;
+            if (!water_point(x, r + 0.5, hw, &X, &Y))
+                return 0;
+            X *= 65536.0;
+            Y *= 65536.0;
+            if (X < 0 || X >= 0x1FF0000 || Y < 0 || Y >= 0x1FF0000)
+                return 0;
+            if (labs(map_2949C4((fix)X, (fix)Y) - wf_wz) > 0x1000 || !water_flat(X, Y, wf_wz / 65536.0))
+                return 0;
+            n++;
+        }
+    return n == 3;
+}
+
 static int water_level_to(double across, double res)
 {
+    static int age;
     long w = grd_canvas->bm.w, h = grd_canvas->bm.h, r, x, i, k, land = 0;
     uchar *bits = grd_canvas->bm.bits, past[33];
     memset(past, 0, sizeof past);
@@ -2368,6 +2522,9 @@ static int water_level_to(double across, double res)
         h = WF_ROWS;
     if (w > 4096)
         w = 4096;
+    if (++age < 30 && water_level_kept(w, h))  /* (walked again every 30th time) */
+        return 1;
+    age = 0;
     for (r = h - 1; r >= wf_r0; r -= 4)
         for (i = 0; i < 33; i++) {
             double dx, dy, dz, len, d, step, z0 = ff_view.z / 65536.0, lo, hi;
@@ -2988,6 +3145,31 @@ static void wt_row(long r, long w, int dist, short *rx, short *ry, float *rd)
     }
 }
 
+/* the land at pixel (x, r) as wt_row has it, and how far it is (*d, 1e9 none) */
+static void wt_px(long r, long x, float *d)
+{
+    long gy = r / wt_sty, fy = r - gy * wt_sty, gx = x / wt_stx, fx = x - gx * wt_stx, ix, iy, k;
+    short y00 = wt_gy[gy][gx], y01 = wt_gy[gy][gx + 1], y10 = wt_gy[gy + 1][gx], y11 = wt_gy[gy + 1][gx + 1];
+    if (y00 > WT_BAD && y01 > WT_BAD && y10 > WT_BAD && y11 > WT_BAD) {
+        float vy = (float)fy / wt_sty, vx = (float)fx / wt_stx;
+        float ad = wt_gd[gy][gx] + (wt_gd[gy + 1][gx] - wt_gd[gy][gx]) * vy;
+        float bd = wt_gd[gy][gx + 1] + (wt_gd[gy + 1][gx + 1] - wt_gd[gy][gx + 1]) * vy;
+        *d = ad + (bd - ad) * vx;
+        return;
+    }
+    ix = fx * 2 >= wt_stx;
+    iy = fy * 2 >= wt_sty;
+    *d = 1e9f;
+    for (k = 0; k < 4; k++) {           /* the nearest corner that is traced */
+        long cx = gx + (ix ^ (k & 1)), cy = gy + (iy ^ (k >> 1));
+        short c = wt_gy[cy][cx];
+        if (c == WT_BAD)
+            continue;
+        *d = c == WT_NONE ? 1e9f : wt_gd[cy][cx];
+        return;
+    }
+}
+
 /* High: the objects' reflections (units, vehicles, boats, trees, explosions, splashes).  Each
  * object the view draws (viewdist_2A2284) is caught by its pixels: the screen around its
  * rectangle before and after (port_water_obj_begin / _end).  A 3D model (a unit, a vehicle, a
@@ -3047,6 +3229,8 @@ void port_water_frame(void)
     }
     wo_n = wo_used = 0;
     wo_cur = -1;
+    wr_refl = NULL;
+    wr_gpu = 0;
     wo_on = wo_any = 0;
     if (wo_seen > 0)
         wo_seen--;
@@ -3206,6 +3390,12 @@ static void wo_sprite(WO *o, long px0, long py0, long px1, long py1)
 /* the object just drawn: its pixels (and the background behind them); kind 1: a 3D model, then
  * 1 back when it is to be drawn again from under the water (between this and
  * port_water_mirror_done); kind 2: a flat sprite */
+/* an object's pixels are being caught for its reflection (effects.c: drawn here, not the card's) */
+int port_water_obj_live(void)
+{
+    return wo_cur >= 0;
+}
+
 int port_water_obj_end(const void *ent, int kind)
 {
     WO *o;
@@ -3442,6 +3632,10 @@ static void water_rows(long r0, long r1, WaterTh *t)
             got = r - 2;
         for (; got < r + 1; got++)
             water_full_row(t->ring[(got + 4) % 3], got + 1, w);
+        uint32_t *rp = wr_refl ? wr_refl + r * wr_rw : NULL;
+        uchar *rn = wr_refl ? wr_note + r * wr_rw : NULL;
+        if (rp)
+            memset(rp, 0, wr_rw * sizeof *rp);
         if (full)
             wt_row(r, w, wo_any, rx, ry, rd);
         for (x = 0; x < w; x++) {
@@ -3526,6 +3720,10 @@ static void water_rows(long r0, long r1, WaterTh *t)
                         }
                         if (!sky_water[v] || ty < hview_cols[tx]) {
                             p[x] = WR_PX(wf_tab[k][v]);
+                            if (rp) {
+                                rp[x] = PORT_GL_REFL(tx, ty, wr_gain[k]);
+                                rn[x] = p[x];
+                            }
                             continue;
                         }
                     }
@@ -3535,10 +3733,62 @@ static void water_rows(long r0, long r1, WaterTh *t)
                        (m >= fade || m * 16 > bay[(x + 1) & 3] * fade)) {
                 /* the land, or an object standing above it (port_water_sky_keep) */
                 p[x] = WR_PX(wf_tab[k][src[xs + wf_off[c]]]);
+                if (rp) {
+                    long at = (long)(src + xs + wf_off[c] - bits);
+                    rp[x] = PORT_GL_REFL(at % row, at / row, wr_gain[k]);
+                    rn[x] = p[x];
+                }
                 continue;
             }
             s = t->ring[(r + wf_dy[c] + 3) % 3][xs + 1 + wf_dx[c]];
             p[x] = WR_PX(wf_tab[k][s]);
+        }
+    }
+}
+
+/* The water on the card (wr_gpu): each water pixel of rows r0 .. r1 - 1 is marked, as what it
+ * shows: an object's reflection (its colour here, by the row's angle, unmarked), the land at a
+ * pixel of the picture (High: the traced place, Medium: the mirrored row, as water_rows finds
+ * them) or the sky; the card works out the rest (the waves, the sky, the tint, the fog) */
+static void water_rows_gpu(long r0, long r1, WaterTh *t)
+{
+    long w = wp.w, row = wp.row, fade = wp.fade, x, r;
+    uchar *bits = wp.bits;
+    int full = wp.full;
+    (void)t;
+    for (r = r0; r < r1; r++) {
+        uchar *p = bits + r * row;
+        const uchar *bay = wf_bayer[r & 3];
+        long mr = 2 * wf_top - r, t16 = wf_t16[r];
+        uchar *src = r < wp.bot ? bits + mr * row : NULL;
+        uint32_t *rp = wr_refl + r * wr_rw;
+        uchar *rn = wr_note + r * wr_rw;
+        memset(rp, 0, wr_rw * sizeof *rp);
+        for (x = 0; x < w; x++) {
+            uchar c = p[x];
+            long k, m;
+            if (!sky_water[c] || r < hview_cols[x])
+                continue;
+            if (wo_any) {               /* High: an object's reflection, when nothing the ray meets is nearer */
+                uchar id = wo_rid[r * w + x];
+                float d;
+                if (id && (wt_px(r, x, &d), wo[id - 1].dmin < d)) {
+                    k = (t16 + bay[x & 3]) >> 4;
+                    p[x] = wf_tab[k < 0 ? 0 : k > 15 ? 15 : k][wo_rc[r * w + x]];
+                    continue;
+                }
+            }
+            rn[x] = c;
+            if (full)                   /* High: the card follows the traced places (port_gl_water_grid) */
+                ;
+            else if (src && ((m = mr + wf_dy[c]) >= hview_cols[x + wf_dx[c] < 0 ? 0 : x + wf_dx[c] >= w ? w - 1 : x + wf_dx[c]] ||
+                               (m >= 0 && m < wf_sky_rows && src[x + wf_off[c]] != wf_sky[m * w + x])) &&
+                       (m >= fade || m * 16 > bay[(x + 1) & 3] * fade)) {
+                long at = (long)(src + x + wf_off[c] - bits);
+                rp[x] = PORT_GL_WATER(at % row, at / row, 1);
+                continue;
+            }
+            rp[x] = PORT_GL_WATER(0, 0, 0);
         }
     }
 }
@@ -3550,7 +3800,7 @@ static void water_part(void *arg, int part, int thread)
 {
     long base = wf_r0 & ~1L, r0 = base + part * WP_ROWS, r1 = r0 + WP_ROWS;
     (void)arg;
-    water_rows(r0 < wf_r0 ? wf_r0 : r0, r1 < wp.h ? r1 : wp.h, &wth[thread]);
+    (wr_gpu ? water_rows_gpu : water_rows)(r0 < wf_r0 ? wf_r0 : r0, r1 < wp.h ? r1 : wp.h, &wth[thread]);
 }
 
 /* rows WP_ROWS * part .. above the horizon: the water colour flat (on land the view shows higher
@@ -3603,6 +3853,72 @@ void port_water_full_pass(void)
     }
     if (!full || wo_w != w)
         wo_any = 0;
+    wr_refl = NULL;                     /* GPU rendering: the card adds its ground's detail */
+    wr_gpu = 0;
+    if (port_gl_capturing && h > wf_r0 && w == row && w < 4096 && h <= 2048) {
+        static PortGlSky sky;
+        wr_refl = port_gl_refl((int)w, (int)(wf_r0 > 0 ? wf_r0 : 0), (int)h, wr_rsky, &wr_note);
+        wr_rw = w;
+        if (wr_refl && wf_wz_ok && port_water_sky(&sky)) {  /* the water on the card */
+            static long wc = -1;        /* its colour: the nearest water's in the picture (the
+                                         * water's plain colour there, no haze), else the last */
+            long rr, xx;
+            for (rr = h - 1; rr >= wf_r0 && rr >= h - h / 3; rr -= 2)
+                for (xx = w / 16; xx < w; xx += w / 8)
+                    if (sky_water[bits[rr * row + xx]] && rr >= hview_cols[xx]) {
+                        wc = bits[rr * row + xx];
+                        rr = -1;
+                        break;
+                    }
+            double sh = ff_view.sin_h / 65536.0, ch = ff_view.cos_h / 65536.0, sp = ff_view.sin_p / 65536.0,
+                   cp = ff_view.cos_p / 65536.0, sb = ff_view.sin_b / 65536.0, cb = ff_view.cos_b / 65536.0;
+            float v[PORT_GL_WGPU] = {   /* as water_ray */
+                (float)(cp * ch), (float)(sh * cp), (float)-sp,
+                (float)(sb * sp * ch - cb * sh), (float)(ch * cb + sb * sp * sh), (float)(sb * cp),
+                (float)(-sb * sh - cb * sp * ch), (float)(ch * sb - cb * sp * sh), (float)(-cb * cp),
+                (float)ff_cam.half_w, (float)ff_cam.half_h, (float)(ff_cam.zx * 1.1 / 65536.0),
+                (float)(ff_cam.zy * 1.1 / 65536.0), (float)((ff_view.z - wf_wz) / 65536.0 / WF_HSCALE),
+                (float)(ff_view.x / 65536.0), (float)(ff_view.y / 65536.0), (float)(game_time / 1000.0),
+                port_water_ripples ? 1.0f : 0.0f, (float)wc };
+            if (v[13] > 0) {
+                float rg[PORT_GL_RINGS * 8];
+                double tn = game_time / 1000.0, vx = ff_view.x / 65536.0, vy = ff_view.y / 65536.0;
+                int i, n = 0;
+                port_gl_water_gpu(v, &sky);
+                wr_gpu = 1;
+                for (i = 0; i < wr_nring && rip; i++) {     /* the rings, the nearest */
+                    double dx = wr_ring[i].x - vx, dy = wr_ring[i].y - vy, d2 = dx * dx + dy * dy;
+                    int j = n;
+                    if (wr_ring[i].amp <= 0 || d2 > 48.0 * 48.0)
+                        continue;
+                    if (n == PORT_GL_RINGS) {   /* full: in place of the farthest, if nearer */
+                        int k;
+                        double far = -1;
+                        for (k = 0; k < n; k++) {
+                            double ex = rg[k * 8] - vx, ey = rg[k * 8 + 1] - vy;
+                            if (ex * ex + ey * ey > far)
+                                far = ex * ex + ey * ey, j = k;
+                        }
+                        if (far <= d2)
+                            continue;
+                    } else
+                        n++;
+                    rg[j * 8] = (float)wr_ring[i].x;
+                    rg[j * 8 + 1] = (float)wr_ring[i].y;
+                    rg[j * 8 + 2] = (float)wr_ring[i].R;
+                    rg[j * 8 + 3] = (float)wr_ring[i].amp;
+                    rg[j * 8 + 4] = (float)wr_ring[i].len;
+                    rg[j * 8 + 5] = wr_ring[i].kind == WK_SPLASH ? 1.0f : 0.0f;
+                    rg[j * 8 + 6] = (float)wr_ring[i].a;
+                    rg[j * 8 + 7] = (float)(tn - wr_ring[i].t0);
+                }
+                port_gl_water_rings(rg, n);
+                if (full)               /* High: the traced places */
+                    port_gl_water_grid(&wt_gx[0][0], &wt_gy[0][0], WT_GX, (int)wg.nx, (int)wg.ny, (int)wt_stx,
+                                       (int)wt_sty, (int)(h / 10 > 4 ? h / 10 : 4));
+            }
+        }
+    }
     wp.w = w;
     wp.h = h;
     wp.row = row;
@@ -3636,6 +3952,8 @@ void port_water_full_pass(void)
  * interpolated, dithered per pixel */
 static double fw_hw;
 static long fw_r0;                      /* the first row with a column of the land's (hview_cols) */
+static long fw_r1;                      /* ... and the last but one: with the water on the card only the
+                                         * rows above its marks (wr_gpu: the card fogs those) */
 
 /* the fog where a ray meets the water at X, Y (map units): near the horizon that is farther than
  * a fix holds (P63: the conversion's result was the processor's, all fog by luck) */
@@ -3649,7 +3967,7 @@ static long fog_water_at(double X, double Y)
 
 static void fog_water_part(void *arg, int part, int thread)
 {
-    long w = grd_canvas->bm.w, h = grd_canvas->bm.h, row = grd_canvas->bm.row, r, x;
+    long w = grd_canvas->bm.w, h = fw_r1, row = grd_canvas->bm.row, r, x;
     long r0 = fw_r0 + part * 16, r1 = r0 + 16 < h ? r0 + 16 : h;
     uchar *bits = grd_canvas->bm.bits;
     (void)arg;
@@ -3658,6 +3976,8 @@ static void fog_water_part(void *arg, int part, int thread)
         w = 4096;
     for (r = r0; r < r1; r++) {
         uchar *p = bits + r * row;
+        uint32_t *rp = wr_refl && port_gl_capturing && r >= wf_r0 ? wr_refl + r * wr_rw : NULL;
+        uchar *rn = rp ? wr_note + r * wr_rw : NULL;
         const uchar *dd;
         long xs, xe, fa = -1, fb;
         int tc = port_tc_on && r < 2048, marked = 0;
@@ -3684,9 +4004,17 @@ static void fog_water_part(void *arg, int part, int thread)
                     long fi;
                     if (!sky_water[c] || r < hview_cols[x])
                         continue;
+                    if (wr_gpu && rp && rp[x])
+                        continue;       /* the water on the card: fogged there */
                     dd = port_fog_dd[x & 7];
                     fi = ((f >> 8) + dd[r & 7]) >> 8;
                     p[x] = port_fog_tab[fi > 16 ? 16 : fi][c];
+                    if (rp && rp[x]) {  /* the land mirrored there: less of it through the fog */
+                        long a = f >> 12;
+                        a = a < 0 ? 0 : a > 256 ? 256 : a;
+                        rp[x] = (rp[x] & ~0xFFu) | ((rp[x] & 0xFF) * (256 - a) >> 8);
+                        rn[x] = p[x];
+                    }
                     if (tc) {           /* "True colour" (port/video/truecol.c) */
                         long a = f >> 12;
                         port_tc_mark(p + x, PORT_TC_FOG, a < 0 ? 0 : a > 255 ? 255 : a, c);
@@ -3723,8 +4051,9 @@ void port_fog_water(void)
                 fw_r0 = hview_cols[x];
         fw_r0 = fw_r0 < 0 ? 0 : fw_r0;
     }
-    if (fw_r0 < h)
-        port_parallel(fog_water_part, NULL, (int)((h - fw_r0 + 15) / 16));
+    fw_r1 = wr_gpu && wf_r0 < h ? (wf_r0 > fw_r0 ? wf_r0 : fw_r0) : h;
+    if (fw_r0 < fw_r1)
+        port_parallel(fog_water_part, NULL, (int)((fw_r1 - fw_r0 + 15) / 16));
 }
 #endif
 
@@ -3748,6 +4077,7 @@ static fix ws_wz;
 static uchar ws_tab[WS_K + 1][0x100];   /* the water colours 0 .. WS_K steps toward the shallows' */
 static ulong ws_key;
 static double ws_hw;
+static unsigned ws_gen;                 /* the field made anew (the water on the card's shallows) */
 
 /* the corners' distances to the land (a corner above the water, or by a square whose texture is
  * mostly land: the shores), a chamfer of 32 / 45 to a step, at most 8 squares */
@@ -3760,6 +4090,7 @@ static void ws_field(void)
         return;
     ws_mission = game_359708;
     ws_wz = wf_wz;
+    ws_gen++;
     for (t = 0; t < 0x40; t++) {        /* the textures at least half water (water, the wetter shores) */
         uchar *row = t < planet_tex_count ? planet_tex_rows[t] : NULL;
         long k = 0;
@@ -3935,6 +4266,8 @@ static void ws_part(void *arg, int part, int thread)
         w = 4096;
     for (r = r0; r < r1; r++) {
         uchar *p = bits + r * row;
+        uint32_t *rp = wr_refl && port_gl_capturing && r >= wf_r0 ? wr_refl + r * wr_rw : NULL;
+        uchar *rn = rp ? wr_note + r * wr_rw : NULL;
         const uchar *bay = wf_bayer[r & 3];
         double X0, Y0, X1, Y1, eX, eY, px, fade, mx, my, dist;
         long long X, Y, dX, dY, dX4, dY4;
@@ -3988,7 +4321,7 @@ static void ws_part(void *arg, int part, int thread)
             for (j = 0; j < n; j++) {
                 uchar c = p[x + j];
                 long k, dj;
-                if (c < 0xA2 || c > 0xAF || r < hview_cols[x + j])
+                if (c < 0xA2 || c > 0xAF || r < hview_cols[x + j] || (wr_gpu && rp && rp[x + j]))
                     continue;
                 if (!got) {
                     d = hn ? dn : ws_d(X, Y);
@@ -4004,6 +4337,8 @@ static void ws_part(void *arg, int part, int thread)
                 k = (((((bw << 16) - dj) / bw * WS_K >> 6) * f64 >> 12) * a >> 8) + bay[(x + j) & 3];
                 k >>= 4;
                 p[x + j] = ws_tab[k > WS_K ? WS_K : k][c];
+                if (rp && rp[x + j])
+                    rn[x + j] = p[x + j];
             }
             hn = got;
         }
@@ -4137,7 +4472,9 @@ void port_water_after(void)
     ws_hw = (ff_view.z - wf_wz) / 65536.0 / WF_HSCALE;
     ws_field();
     ws_tables();
-    if (h > wf_r0)
+    if (wr_gpu)                         /* the water on the card: the shallows there */
+        port_gl_shallows(ws_dist, ws_amp, ws_gen);
+    else if (h > wf_r0)
         port_parallel(ws_part, NULL, (int)((h - wf_r0 + 15) / 16));
     if (wr_nspl)
         ws_spray();

@@ -593,6 +593,9 @@ long sfx_28D368(long slot, long ptype, GridObjDesc *d, long ent)
     fix x, y, z;
     r->fx.handle = h;
     r->flags |= 8;
+#ifndef TN_WATCOM_ABI
+    port_sfx_ptc(h, port_sfx_shot_ptc);
+#endif
     if (h < 0) return 0;
     if ((short)ent && sfx_ptc_scale) {
         physics_2D3E74((short)ent, &x, &y, &z);
@@ -679,6 +682,9 @@ void sfx_28D730(long ent, OrdType *o, fix x, fix y, fix z, fix nx, fix ny, fix n
     SfxObj *r;
     SfxDesc *fx;
     ptc_color7 = color + 8;
+#ifndef TN_WATCOM_ABI
+    port_sfx_shot(x, y, z, nx, ny, nz, color, ((uchar *)o)[0x1E]);    /* "Special FX" (specialfx.c) */
+#endif
     for (i = 0; i < 4; i++) {
         sx = x + 3 * dx * i / 13;
         ex = x + 3 * dx * (i + 1) / 13;
@@ -701,7 +707,13 @@ void sfx_28D730(long ent, OrdType *o, fix x, fix y, fix z, fix nx, fix ny, fix n
             sfx_dir_y = sy - ey;
             sfx_dir_z = sz - ez;
             sfx_dir_flag = 1;
+#ifndef TN_WATCOM_ABI
+            port_sfx_shot_ptc = 1;      /* its particles: the shot's (specialfx.c) */
             sfx_28C714(fx, 0, pos);
+            port_sfx_shot_ptc = 0;
+#else
+            sfx_28C714(fx, 0, pos);
+#endif
             if (kind != 7) continue;
         }
         if (!grid_295588(6, &e, &s)) return;

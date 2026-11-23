@@ -31,6 +31,7 @@ typedef struct {
 
 static Pool game = { NULL, NULL, { 0 }, -1, 0, NULL, NULL };
 static Pool disp = { NULL, NULL, { 0 }, -1, 0, NULL, NULL };
+static Pool asy = { NULL, NULL, { 0 }, -1, 0, NULL, NULL };     /* (port_async_start) */
 
 static void run_parts(Pool *p, int thread)
 {
@@ -47,7 +48,7 @@ typedef struct {
 static int worker(void *arg)
 {
     Worker *w = arg;
-    if (w->p == &disp)
+    if (w->p == &disp || w->p == &asy)
         SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
     for (;;) {
         SDL_WaitSemaphore(w->p->go);
@@ -59,14 +60,14 @@ static int worker(void *arg)
 
 static void pool_start(Pool *p, int n, const char *name)
 {
-    static Worker ws[2][PORT_THREADS];
+    static Worker ws[3][PORT_THREADS];
     int i;
     p->nw = 0;
     if (n > PORT_THREADS - 1)
         n = PORT_THREADS - 1;
     if (n > 0 && (p->go = SDL_CreateSemaphore(0)) && (p->done = SDL_CreateSemaphore(0)))
         for (i = 0; i < n; i++) {
-            Worker *w = &ws[p == &disp][i];
+            Worker *w = &ws[p == &disp ? 1 : p == &asy ? 2 : 0][i];
             SDL_Thread *t;
             w->p = p;
             w->thread = i + 1;
@@ -211,4 +212,78 @@ void port_parallel_display(void (*fn)(void *arg, int part, int thread), void *ar
         pool_start(&disp, k < 3 ? k : 3, "tnfree display");
     }
     pool_run(&disp, fn, arg, n);
+}
+
+/* port_async_add / _start / _busy / _wait: the window's thread hands its own workers (at most 4,
+ * at high priority) the jobs of a new 3D picture, each fn(arg, part, thread) for parts 0 .. n - 1,
+ * and goes on (showing the last picture, platform.c) while they run; with no workers they run at
+ * the start.  One batch at a time. */
+#define ASYNC_JOBS 8
+static struct {
+    void (*fn)(void *, int, int);
+    void *arg;
+    int n, from;
+} aj[ASYNC_JOBS];
+static int naj, asy_out;
+
+static void async_part(void *arg, int i, int thread)
+{
+    int j = naj - 1;
+    (void)arg;
+    while (j > 0 && i < aj[j].from)
+        j--;
+    aj[j].fn(aj[j].arg, i - aj[j].from, thread);
+}
+
+int port_async_add(void (*fn)(void *arg, int part, int thread), void *arg, int n)
+{
+    if (naj == ASYNC_JOBS || asy_out)
+        return 0;
+    aj[naj].fn = fn;
+    aj[naj].arg = arg;
+    aj[naj].n = n;
+    aj[naj].from = naj ? aj[naj - 1].from + aj[naj - 1].n : 0;
+    naj++;
+    return 1;
+}
+
+void port_async_start(void)
+{
+    int i, total = naj ? aj[naj - 1].from + aj[naj - 1].n : 0;
+    if (asy.nw < 0) {
+        const char *e = getenv("FREEFALL_THREADS");
+        int k = e ? atoi(e) - 1 : SDL_GetNumLogicalCPUCores() - 2;
+        pool_start(&asy, k < 4 ? k : 4, "tnfree layout");
+    }
+    if (asy.nw == 0 || total <= 1) {
+        for (i = 0; i < total; i++)
+            async_part(NULL, i, 0);
+        naj = 0;
+        return;
+    }
+    asy.job = async_part;
+    asy.job_arg = NULL;
+    asy.total = total;
+    SDL_SetAtomicInt(&asy.next, 0);
+    for (i = 0; i < asy.nw; i++)
+        SDL_SignalSemaphore(asy.go);
+    asy_out = asy.nw;
+}
+
+int port_async_busy(void)
+{
+    while (asy_out && SDL_TryWaitSemaphore(asy.done))
+        asy_out--;
+    if (!asy_out)
+        naj = 0;
+    return asy_out > 0;
+}
+
+void port_async_wait(void)
+{
+    while (asy_out) {
+        SDL_WaitSemaphore(asy.done);
+        asy_out--;
+    }
+    naj = 0;
 }

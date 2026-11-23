@@ -92,8 +92,8 @@ static void colras_fog_column(uchar *p, long cnt, ulong *u, uchar *tex, uchar *l
     const uchar *a = port_fog_rows[fi], *b = port_fog_rows[fi < 16 ? fi + 1 : 16];
     const uchar *dd = port_fog_dd[x & 7];
     ulong uu = *u;
-    if (port_tc_on) {                   /* "True colour" (port/video/truecol.c): noted, its haze row's
-                                         * colour and the fog */
+    if (port_tc_on && port_fog_cols == 1) { /* "True colour" (port/video/truecol.c): noted, its haze
+                                             * row's colour and the fog (2: not, the card's far land) */
         const uchar *z = port_fog_row0;
         ulong am = (ulong)PORT_TC_FOG << 24 | (ulong)(f >> 4 > 255 ? 255 : f >> 4) << 16;
         ulong k0 = (ulong)(p + row - port_tc_base), k1 = (ulong)(p + row * cnt - port_tc_base);
@@ -139,9 +139,24 @@ static void colras_fog_column(uchar *p, long cnt, ulong *u, uchar *tex, uchar *l
     } while (--cnt);
     *u = uu;
 }
+/* haze.c port_col_plain: a column under the near ground's polygons, with the card drawing the
+ * ground: one colour (its first texel's), noted as the ground */
+extern int port_col_plain;
+
+static void colras_plain(uchar *p, long cnt, const ulong *u, uchar *tex, uchar *light, uchar *shade, long row)
+{
+    uchar c = shade[light[tex[*u]]];
+    do {
+        p += row;
+        *p = c;
+        GL_NOTE_FAR(p);
+    } while (--cnt);
+}
+
 /* p is rows[y] + the column's address - row (rows[]: offsets of the rows) */
 #define COLUMN(p, cnt, u, tex, light, shade, row) \
-    (port_fog_cols ? colras_fog_column(p, cnt, u, tex, light, row, (long)((p) - rows[y] + (row) - strip_bits), y) \
+    (port_col_plain ? colras_plain(p, cnt, u, tex, light, shade, row) : \
+     port_fog_cols ? colras_fog_column(p, cnt, u, tex, light, row, (long)((p) - rows[y] + (row) - strip_bits), y) \
                    : colras_column(p, cnt, u, tex, light, shade, row))
 #else
 #define COLUMN colras_column

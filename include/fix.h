@@ -26,15 +26,14 @@ static inline fix fix_mul(fix a, fix b) { return (fix)(((long long)a * b) >> 16)
 #ifdef TN_WATCOM_ABI
 static inline fix fix_div(fix a, fix b) { return (fix)(((long long)a << 16) / b); }
 #else
-/* The port uses the original's idiv: on overflow (or b == 0) the CPU exception reaches
- * port/core/divtrap.c, which gives the original handler's saturated result, where 64-bit C division
- * would wrap or crash in the C library. */
+/* The original's idiv: on overflow (or b == 0) the original handler's saturated result, counted
+ * as it counted them (port/core/idiv64.c tn_divdi3), found before dividing: no CPU exception,
+ * which under a debugger stopped the whole program for each one (port/core/divtrap.c handled
+ * them before). */
+long long tn_divdi3(long long n, long long d);
 static inline fix fix_idiv64(long hi, unsigned long lo, long b)  /* edx:eax = hi:lo; idiv b */
 {
-    long q, r;
-    __asm__ volatile ("idivl %4" : "=a"(q), "=d"(r) : "0"(lo), "1"(hi), "rm"(b) : "cc");
-    (void)r;
-    return q;
+    return (fix)tn_divdi3((long long)((unsigned long long)(unsigned long)hi << 32 | lo), b);
 }
 static inline fix fix_div(fix a, fix b) { return fix_idiv64(a >> 16, (unsigned long)a << 16, b); }
 #endif

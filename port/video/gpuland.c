@@ -32,6 +32,8 @@
 #include "shaders/gpuobj.dxil.h"
 #include "shaders/gpufx_vert.dxil.h"
 #include "shaders/gpufx.dxil.h"
+#include "shaders/gpusfx_vert.dxil.h"
+#include "shaders/gpusfx.dxil.h"
 
 void port_log(const char *fmt, ...);
 
@@ -63,6 +65,7 @@ static size_t sh_n;
 #define FX_MAX 160                      /* effects pack pictures kept on the card (the last used) */
 #define FX_DIM 256                      /* ... at most this wide and high (a bigger one stays the game's) */
 #define FXS_MAX 768                     /* effects in one picture */
+#define SFX_MAX (1 << 20)               /* "Special FX" vertices in one picture, at most */
 
 /* an effects pack picture where the game placed it (port_gl_fx) */
 typedef struct {
@@ -72,6 +75,9 @@ typedef struct {
     float x0, y0, x1, y1, op, fit[6];
 } FxSprite;
 #define MIP_BYTES (4 * (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1))
+#define SKY_MIPS 9                      /* the water's sky: the clouds in colour, 256 .. 1, */
+#define SKY_LAYER (4 * (256 * 256 + 128 * 128 + 64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1))
+#define SKY_BYTES (12 * SKY_LAYER)      /* ... one layer for each distance shade */
 #define FIT_BYTES (2 * 24 * 16)
 
 /* a point as the card gets it: x, y, z, light | u, v, texture layer, light table */
@@ -100,6 +106,13 @@ typedef struct {
     int wx_kind, wx_colour;             /* the weather (port_gl_weather): -1 none, 0 rain, 1 snow */
     float wx_density, wx_wind, wx_time, cam_x, cam_y;
     int fog, fog_colour;                /* the fog for each pixel (port_gl_view) */
+    int water;                          /* the card's water (port_gl_water): on, */
+    PortGlSky sky;                      /* ... the sky it reflects, */
+    uint32_t water_bits[8];             /* ... the colour numbers that are water, */
+    const uint8_t *water_tex[64];       /* ... the textures that are water, their states, */
+    uint8_t water_state[64];
+    int nwater;
+    float water_x, water_y, water_t;    /* ... the viewer, the time */
     float fog_start, fog_end, m[9], mz[3];
     FxSprite fx[FXS_MAX];               /* the effects, in the order drawn */
     int nfx;
@@ -111,13 +124,48 @@ typedef struct {
     size_t otex_at[OTEX_MAX];
     uint8_t *opool;                     /* their texels (OPOOL) */
     size_t opool_used;
+    PortGlSfxVert *sv;                  /* "Special FX" (specialfx.c): their quads, in the order drawn */
+    size_t snv, scap;
+    float lights[PORT_GL_LIGHTS][8];    /* ... the lights they cast on the ground: view x, y, z, radius,
+                                         * r, g, b */
+    int nlights;
+    float scorch[PORT_GL_SCORCH][8];    /* ... the burnt patches: from the viewer south, east, radius,
+                                         * how black; seed, embers */
+    int nscorch;
+    float sfx_time;                     /* ... the game's time (s), their flicker */
     uint16_t *mask;                     /* W x H: what the 3D shows (1 the ground, 2 an object, 4 an effect
                                          * over it) << 8 | the canvas's colour then (port_gl_mask) */
     size_t mask_n;
     const uint8_t *canvas;
+    uint32_t *refl;                     /* W x H: the water's reflections (port_gl_refl), rows refl_r0 .. */
+    uint8_t *refl_c;                    /* ... each marked pixel's colour then */
+    size_t refl_n;
+    int refl_r0, refl_r1;
+    float rsky[3];
+    float *sky_rows;                    /* "True colour"'s clouds (port_gl_sky): rows 0 .. sky_h - 1 */
+    int sky_h;
+    uint32_t *sky_soft;                 /* ... the softened clouds and the finer layer (RGBA), */
+    unsigned long sky_key;              /* ... made from this (0: none) */
+    float glow[PORT_GL_GLOW];
+    int ws_on;                          /* its shallows (port_gl_shallows): their field (RG), made anew
+                                         * at ws_gen */
+    uint8_t *ws;
+    unsigned ws_gen;
+    float rings[PORT_GL_RINGS * 8];     /* its rings (port_gl_water_rings) */
+    int16_t *grid;                      /* High's traced places (port_gl_water_grid): x, y a sample */
+    int grid_nx, grid_ny, grid_st[3];   /* ... 0 none; the samples' step, the fade's rows */
+    int nrings;
+    int wg_on;                          /* the water on the card (port_gl_water_gpu): its values */
+    float wg[PORT_GL_WGPU];
+    unsigned far_gen;                   /* the far land kept on the card (port_gl_far_draw): its mesh, 0 none */
+    float far_d[2];                     /* ... its square less the viewer */
+    float far_tex[64], far_lt[16];      /* ... the layers of its textures and light tables */
 } Capture;
 
 static Capture *cur;
+#define SKY_ROWS_MAX 2048               /* "True colour"'s clouds on the card (port_gl_sky): rows at most */
+static float grade[260];                /* the colour settings (port_gl_grade): 256 per channel, 4 a
+                                         * float4, then the colour's strength */
 static unsigned serial;
 static int last_tex = -1, last_lt = -1;
 
@@ -171,6 +219,9 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     c->onv = 0;
     c->notex = 0;
     c->nfx = 0;
+    c->snv = 0;
+    c->nlights = 0;
+    c->nscorch = 0;
     fx_used = 0;
     if (n > fxsh_n) {                   /* the effects' shadow */
         free(fxsh_buf);
@@ -179,6 +230,13 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     }
     c->opool_used = 0;
     c->fog = 0;
+    c->water = 0;
+    c->refl_r0 = c->refl_r1 = 0;
+    c->far_gen = 0;
+    c->wg_on = 0;
+    c->ws_on = 0;
+    c->nrings = 0;
+    c->grid_nx = 0;
     c->wx_kind = -1;
     c->dropped = 0;
     last_tex = last_lt = -1;
@@ -215,6 +273,138 @@ void port_gl_weather(int kind, int colour, float density, float wind, float time
     c->cam_y = cam_y;
 }
 
+void port_gl_water(const uint32_t bits[8], const uint8_t *const *tex, const uint8_t *state, int n, const PortGlSky *sky,
+                   float cam_x, float cam_y, float time)
+{
+    Capture *c = cur;
+    if (!c)
+        return;
+    c->water = 1;
+    memcpy(c->water_bits, bits, sizeof c->water_bits);
+    c->nwater = n < 64 ? n : 64;
+    memcpy(c->water_tex, tex, c->nwater * sizeof *tex);
+    memcpy(c->water_state, state, c->nwater);
+    c->sky = *sky;
+    c->water_x = cam_x;
+    c->water_y = cam_y;
+    c->water_t = time;
+}
+
+void port_gl_water_gpu(const float *v, const PortGlSky *sky)
+{
+    Capture *c = cur;
+    if (!c)
+        return;
+    memcpy(c->wg, v, sizeof c->wg);
+    c->sky = *sky;
+    c->wg_on = 1;
+}
+
+void port_gl_water_grid(const short *gx, const short *gy, int stride, int nx, int ny, int stx, int sty, int fade)
+{
+    Capture *c = cur;
+    int x, y;
+    if (!c || nx <= 0 || ny <= 0 || nx > PORT_GL_WT_W || ny > PORT_GL_WT_H)
+        return;
+    if (!c->grid && !(c->grid = malloc((size_t)PORT_GL_WT_W * PORT_GL_WT_H * 2 * sizeof *c->grid)))
+        return;
+    for (y = 0; y < ny; y++)
+        for (x = 0; x < nx; x++) {
+            c->grid[2 * (y * nx + x)] = gx[y * stride + x];
+            c->grid[2 * (y * nx + x) + 1] = gy[y * stride + x];
+        }
+    c->grid_nx = nx;
+    c->grid_ny = ny;
+    c->grid_st[0] = stx;
+    c->grid_st[1] = sty;
+    c->grid_st[2] = fade;
+}
+
+void port_gl_water_rings(const float *r, int n)
+{
+    Capture *c = cur;
+    if (!c)
+        return;
+    c->nrings = n < PORT_GL_RINGS ? n : PORT_GL_RINGS;
+    memcpy(c->rings, r, (size_t)c->nrings * 8 * sizeof(float));
+}
+
+void port_gl_shallows(const uint8_t *dist, const uint8_t *amp, unsigned gen)
+{
+    Capture *c = cur;
+    size_t i, n = (size_t)(PORT_WS_N + 1) * (PORT_WS_N + 1);
+    if (!c || !gen)
+        return;
+    if (!c->ws && !(c->ws = malloc(n * 2)))
+        return;
+    if (c->ws_gen != gen) {             /* (each picture's copy, only when the field is new) */
+        for (i = 0; i < n; i++) {
+            c->ws[2 * i] = dist[i];
+            c->ws[2 * i + 1] = amp[i];
+        }
+        c->ws_gen = gen;
+    }
+    c->ws_on = 1;
+}
+
+void port_gl_sky(void *capture, const float *rows, int h, const unsigned long *soft, const short *fine,
+                 unsigned long key, const float *glow)
+{
+    Capture *c = capture;
+    int i;
+    if (!c)
+        return;
+    c->sky_h = 0;
+    if (h <= 0 || h > SKY_ROWS_MAX)
+        return;
+    if (!c->sky_rows && !(c->sky_rows = malloc((size_t)SKY_ROWS_MAX * PORT_GL_SKYROW * sizeof(float))))
+        return;
+    if (!c->sky_soft && !(c->sky_soft = malloc(256 * 256 * 4)))
+        return;
+    memcpy(c->sky_rows, rows, (size_t)h * PORT_GL_SKYROW * sizeof(float));
+    if (c->sky_key != key) {            /* (the clouds and their finer layer as RGBA: a the layer + 128) */
+        for (i = 0; i < 256 * 256; i++) {
+            int f = fine[i] + 128;
+            c->sky_soft[i] = (uint32_t)(soft[i] >> 16 & 0xFF) | (uint32_t)(soft[i] & 0xFF00) |
+                             (uint32_t)(soft[i] & 0xFF) << 16 | (uint32_t)(f < 0 ? 0 : f > 255 ? 255 : f) << 24;
+        }
+        c->sky_key = key;
+    }
+    memcpy(c->glow, glow, sizeof c->glow);
+    c->sky_h = h;
+}
+
+void port_gl_grade(const uint8_t lut[256], int sat)
+{
+    int i;
+    for (i = 0; i < 256; i++)
+        grade[i] = lut[i] / 255.0f;
+    grade[256] = sat / 100.0f;
+}
+
+uint32_t *port_gl_refl(int W, int r0, int r1, const float rsky[3], uint8_t **note)
+{
+    Capture *c = cur;
+    size_t n;
+    if (!c || !port_gl_refl_ok || W != c->W || r0 < 0 || r1 > c->H || r0 >= r1)
+        return NULL;
+    n = (size_t)c->W * c->H;
+    if (n > c->refl_n) {
+        free(c->refl);
+        free(c->refl_c);
+        c->refl = malloc(n * sizeof *c->refl);
+        c->refl_c = malloc(n);
+        c->refl_n = c->refl && c->refl_c ? n : 0;
+        if (!c->refl_n)
+            return NULL;
+    }
+    c->refl_r0 = r0;
+    c->refl_r1 = r1;
+    memcpy(c->rsky, rsky, sizeof c->rsky);
+    *note = c->refl_c;
+    return c->refl;
+}
+
 int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, float y0, float x1, float y1,
                int mirror, float op, const float *fit)
 {
@@ -244,12 +434,152 @@ int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, flo
     return 1;
 }
 
+/* "Special FX" (specialfx.c): n more of the frame's vertices (NULL: no room) */
+PortGlSfxVert *port_gl_sfx_alloc(int n)
+{
+    Capture *c = cur;
+    PortGlSfxVert *v;
+    if (!c || n <= 0)
+        return NULL;
+    if (c->snv + (size_t)n > c->scap) {
+        size_t cap = c->scap ? c->scap * 2 : 8192;
+        PortGlSfxVert *nv;
+        while (cap < c->snv + (size_t)n)
+            cap *= 2;
+        if (cap > SFX_MAX)
+            return NULL;
+        nv = realloc(c->sv, cap * sizeof *nv);
+        if (!nv)
+            return NULL;
+        c->sv = nv;
+        c->scap = cap;
+    }
+    v = &c->sv[c->snv];
+    c->snv += (size_t)n;
+    return v;
+}
+
+void port_gl_sfx_light(const float v[3], float radius, const float rgb[3])
+{
+    Capture *c = cur;
+    float *l;
+    if (!c || c->nlights == PORT_GL_LIGHTS || radius <= 0)
+        return;
+    l = c->lights[c->nlights++];
+    l[0] = v[0];
+    l[1] = v[1];
+    l[2] = v[2];
+    l[3] = radius;
+    l[4] = rgb[0];
+    l[5] = rgb[1];
+    l[6] = rgb[2];
+    l[7] = 0;
+}
+
+void port_gl_sfx_scorch(float dy, float dx, float radius, float k, float seed, float glow)
+{
+    Capture *c = cur;
+    float *s;
+    if (!c || c->nscorch == PORT_GL_SCORCH || radius <= 0 || k <= 0)
+        return;
+    s = c->scorch[c->nscorch++];
+    s[0] = dy;
+    s[1] = dx;
+    s[2] = radius;
+    s[3] = k;
+    s[4] = seed;
+    s[5] = glow;
+    s[6] = s[7] = 0;
+}
+
+void port_gl_sfx_time(float t)
+{
+    if (cur)
+        cur->sfx_time = t;
+}
+
+float port_gl_px(float z)
+{
+    Capture *c = cur;
+    return c && c->hw > 0 && c->GW > 0 ? z * c->W / (c->hw * c->GW) : 0;
+}
+
+int port_gl_sfx_ready(void)
+{
+    return cur && port_gl_sfx_on && port_gl_ok && port_gl_working();
+}
+
 int port_gl_obj_canvas(const void *bits)
 {
     return cur && bits == cur->canvas;
 }
 
 static int lt_layer(Capture *c, const uint8_t *t);
+static int tex_layer(Capture *c, const uint8_t *t);
+
+/* the far land kept on the card (port_gl_far_mesh): a few meshes, the newest published ones for
+ * the pictures still to be drawn and one being made; gen 0 while it is made (the display's
+ * thread copies only a published one, under far_lock) */
+#define FAR_SLOTS 3
+static struct {
+    PortGlFarVert *v;
+    size_t n, cap;
+    unsigned gen;
+} far_slot[FAR_SLOTS];
+static SDL_Mutex *far_lock;
+static unsigned far_gen_last;
+static int far_making = -1;
+
+PortGlFarVert *port_gl_far_mesh(size_t n)
+{
+    int i, k = 0;
+    if (!far_lock && !(far_lock = SDL_CreateMutex()))
+        return NULL;
+    SDL_LockMutex(far_lock);
+    for (i = 1; i < FAR_SLOTS; i++)     /* the oldest */
+        if (far_slot[i].gen < far_slot[k].gen)
+            k = i;
+    far_slot[k].gen = 0;
+    SDL_UnlockMutex(far_lock);
+    if (n > far_slot[k].cap) {
+        PortGlFarVert *v = realloc(far_slot[k].v, n * sizeof *v);
+        if (!v)
+            return NULL;
+        far_slot[k].v = v;
+        far_slot[k].cap = n;
+    }
+    far_making = k;
+    return far_slot[k].v;
+}
+
+unsigned port_gl_far_publish(size_t n)
+{
+    unsigned g;
+    if (far_making < 0)
+        return 0;
+    SDL_LockMutex(far_lock);
+    far_slot[far_making].n = n;
+    far_slot[far_making].gen = g = ++far_gen_last;
+    SDL_UnlockMutex(far_lock);
+    far_making = -1;
+    return g;
+}
+
+void port_gl_far_draw(unsigned gen, float dx, float dy, const uint8_t *const *tex, int ntex, const uint8_t *const *lt,
+                      int nlt)
+{
+    Capture *c = cur;
+    int i;
+    if (!c || !gen)
+        return;
+    for (i = 0; i < 64; i++)
+        c->far_tex[i] = (float)(i < ntex && tex[i] ? tex_layer(c, tex[i]) : -1);
+    for (i = 0; i < 16; i++)
+        c->far_lt[i] = (float)(i < nlt && lt[i] ? lt_layer(c, lt[i]) : -1);
+    c->far_d[0] = dx;
+    c->far_d[1] = dy;
+    c->far_gen = gen;
+}
 
 static int otex_slot(Capture *c, const void *key, const uint8_t *bits, int w, int h)
 {
@@ -339,13 +669,21 @@ void port_gl_end(void)
     port_gl_fxsh = NULL;
     if (c->mask) {                      /* the ground: drawn by the terrain, not drawn over since */
         size_t i, n = (size_t)c->W * c->H;
-        for (i = 0; i < n; i++)
-            c->mask[i] = (uint16_t)(((sh_buf[i] & 0x300) && (uint8_t)sh_buf[i] == c->canvas[i] ? (sh_buf[i] & 0x300) : 0) |
-                                    c->canvas[i]);
+        const uint8_t *cv = c->canvas;
+        uint16_t *mk = c->mask;
+        for (i = 0; i < n; i++)         /* (branchless: the compiler makes it SSE2) */
+            mk[i] = (uint16_t)(((uint8_t)sh_buf[i] == cv[i] ? sh_buf[i] & 0x300 : 0) | cv[i]);
         if (fx_used)                    /* an effect over it: nothing drawn there since (4) */
             for (i = 0; i < n; i++)
                 if ((fxsh_buf[i] & 0x100) && (uint8_t)fxsh_buf[i] == c->canvas[i])
                     c->mask[i] |= 0x400;
+    }
+    if (c->refl_r1 > c->refl_r0) {      /* the water's reflections: not drawn over since */
+        size_t i = (size_t)c->refl_r0 * c->W, e = (size_t)c->refl_r1 * c->W;
+        uint32_t *rf = c->refl;
+        const uint8_t *rc = c->refl_c, *cv = c->canvas;
+        for (; i < e; i++)
+            rf[i] = rc[i] == cv[i] ? rf[i] : 0;
     }
     c->serial = ++serial;
     port_gl_capturing = 0;
@@ -452,6 +790,10 @@ static SDL_GPUGraphicsPipeline *pipe;
 static SDL_GPUGraphicsPipeline *wx_pipe;   /* the weather's particles (gpuwx shaders) */
 static SDL_GPUTexture *wx_tex;          /* ... their layer, the picture's size (premultiplied) */
 int port_gl_wx_on;                      /* the card draws the weather: the game's drops left out */
+static SDL_GPUGraphicsPipeline *sfx_pipe;  /* "Special FX" (gpusfx shaders), into the weather's layer */
+static SDL_GPUBuffer *sbuf;
+static Uint32 sbuf_size;
+volatile int port_gl_sfx_on;            /* ... their pipeline is made */
 static SDL_GPUGraphicsPipeline *obj_pipe;  /* the objects (gpuobj shaders) */
 static SDL_GPUTexture *otex, *obj_tex;  /* ... their textures (256 x 256 slots), their layer */
 static SDL_GPUBuffer *obuf;
@@ -466,10 +808,35 @@ static unsigned fx_age[FX_MAX], fx_clock;
 static SDL_GPUSampler *point;
 static SDL_GPUTexture *texels, *ltabs, *paltex, *color, *depth;
 static SDL_GPUTexture *colours, *fits;  /* the textures in colour (mipmapped), the rows' fits */
+static SDL_GPUTexture *hdtex;           /* "Ground pack"'s textures (hdground.c: PORT_HD_SLOTS layers) */
+static SDL_GPUTexture *skytex;          /* the water's sky: the clouds in colour by shade, mipmapped (SKY_BYTES) */
+static uint32_t sky_key;                /* ... what it was made from (0: not made) */
+#define RF_W 4096                       /* the water's reflections (port_gl_refl): a canvas's at most */
+#define RF_H 2048
+static SDL_GPUTexture *refl_tex;        /* ... the drawing's marks (rows rf_r0 .. rf_r1 - 1 of rf_w x rf_h) */
+static int rf_w, rf_h, rf_r0, rf_r1;
+static float rf_sky[3];
+#define SKY_ROWS SKY_ROWS_MAX           /* ... the card's texture of their rows */
+static SDL_GPUTexture *sky_rows_tex, *sky_soft_tex;  /* ... each row's values (3 texels), the clouds */
+static unsigned long sky_soft_key;      /* ... the clouds the texture has */
+static int sky_on, sky_w, sky_h;        /* ... in the picture drawn: on, its canvas */
+static float sky_glow[PORT_GL_GLOW];
+static float wg_u[60 + PORT_GL_RINGS * 8];
+static SDL_GPUTexture *grid_tex;        /* ... High's traced places (port_gl_water_grid) */
+static SDL_GPUTexture *ws_tex;          /* ... its shallows' field (port_gl_shallows) */
+static unsigned ws_tex_gen;             /* ... the field it has (0: none) */                  /* the water on the card in the picture drawn (port_gl_state's) */
+volatile int port_gl_sky_ok;
+volatile int port_gl_refl_ok;
+#define HD_UP 4                         /* ... loaded at most in one picture */
 static SDL_GPUSampler *trilin;
 static SDL_GPUTextureFormat depth_fmt;
+static int depth_read;                  /* the depth can be sampled ("Special FX": soft against the ground) */
 static SDL_GPUBuffer *vbuf;
 static Uint32 vbuf_size;
+static SDL_GPUBuffer *far_vbuf;         /* the far land kept on the card (port_gl_far_mesh): its points */
+static Uint32 far_vbuf_size;
+static unsigned far_gpu_gen;            /* ... the mesh they are (0: none) */
+static size_t far_gpu_n;
 static SDL_GPUTransferBuffer *tbuf;
 static Uint32 tbuf_size;
 static SDL_Texture *shown;
@@ -479,6 +846,7 @@ static int filter = 1;
 static SDL_GPURenderState *mix;         /* the ground put into the picture (port_gl_state) */
 static SDL_GPUShader *mix_sh;
 static SDL_GPUTexture *mix_for;         /* ... the colour target it was made with */
+static unsigned targets_gen, mix_gen;   /* the targets' generation (targets), the one mix has */
 
 /* GPU rendering cannot go on with this renderer: the game draws everything again (the weather's
  * drops, the effects) */
@@ -486,8 +854,11 @@ static void gl_off(void)
 {
     broken = 1;
     port_gl_wx_on = 0;
+    port_gl_sfx_on = 0;
     fx_ready = 0;
     port_gl_ok = 0;
+    port_gl_refl_ok = 0;
+    port_gl_sky_ok = 0;
 }
 
 static void forget(void)
@@ -495,7 +866,10 @@ static void forget(void)
     /* the renderer (and with it its device and textures) is gone or new: start again */
     g_r = NULL;
     dev = NULL;
-    pipe = wx_pipe = obj_pipe = fx_pipe = NULL;
+    pipe = wx_pipe = obj_pipe = fx_pipe = sfx_pipe = NULL;
+    sbuf = NULL;
+    sbuf_size = 0;
+    port_gl_sfx_on = 0;
     wx_tex = otex = obj_tex = fx_pics = fx_tex = NULL;
     linclamp = NULL;
     obuf = fxbuf = NULL;
@@ -505,10 +879,19 @@ static void forget(void)
     fx_ready = 0;
     port_gl_ok = 0;
     point = trilin = NULL;
-    texels = ltabs = paltex = color = depth = colours = fits = NULL;
+    texels = ltabs = paltex = color = depth = colours = fits = hdtex = skytex = refl_tex = NULL;
+    sky_rows_tex = sky_soft_tex = ws_tex = grid_tex = NULL;
+    ws_tex_gen = 0;
+    sky_soft_key = 0;
+    port_gl_refl_ok = 0;
+    port_gl_sky_ok = 0;
+    port_hd_forget();
     vbuf = NULL;
     tbuf = NULL;
     vbuf_size = tbuf_size = 0;
+    far_vbuf = NULL;
+    far_vbuf_size = 0;
+    far_gpu_gen = 0;
     shown = NULL;
     tw = th = 0;
     drawn_serial = 0;
@@ -542,6 +925,10 @@ void port_gl_shutdown(void)
             SDL_ReleaseGPUBuffer(dev, obuf);
         if (fx_pipe)
             SDL_ReleaseGPUGraphicsPipeline(dev, fx_pipe);
+        if (sfx_pipe)
+            SDL_ReleaseGPUGraphicsPipeline(dev, sfx_pipe);
+        if (sbuf)
+            SDL_ReleaseGPUBuffer(dev, sbuf);
         if (fx_pics)
             SDL_ReleaseGPUTexture(dev, fx_pics);
         if (fx_tex)
@@ -558,6 +945,20 @@ void port_gl_shutdown(void)
             SDL_ReleaseGPUTexture(dev, colours);
         if (fits)
             SDL_ReleaseGPUTexture(dev, fits);
+        if (hdtex)
+            SDL_ReleaseGPUTexture(dev, hdtex);
+        if (skytex)
+            SDL_ReleaseGPUTexture(dev, skytex);
+        if (refl_tex)
+            SDL_ReleaseGPUTexture(dev, refl_tex);
+        if (sky_rows_tex)
+            SDL_ReleaseGPUTexture(dev, sky_rows_tex);
+        if (sky_soft_tex)
+            SDL_ReleaseGPUTexture(dev, sky_soft_tex);
+        if (ws_tex)
+            SDL_ReleaseGPUTexture(dev, ws_tex);
+        if (grid_tex)
+            SDL_ReleaseGPUTexture(dev, grid_tex);
         if (texels)
             SDL_ReleaseGPUTexture(dev, texels);
         if (ltabs)
@@ -572,6 +973,8 @@ void port_gl_shutdown(void)
             SDL_ReleaseGPUBuffer(dev, vbuf);
         if (tbuf)
             SDL_ReleaseGPUTransferBuffer(dev, tbuf);
+        if (far_vbuf)
+            SDL_ReleaseGPUBuffer(dev, far_vbuf);
     }
     forget();
 }
@@ -629,7 +1032,7 @@ static int setup(SDL_Renderer *r)
     si.code = gpuland_dxil;
     si.code_size = gpuland_dxil_len;
     si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    si.num_samplers = 5;
+    si.num_samplers = 7;
     si.num_uniform_buffers = 1;
     fs = SDL_CreateGPUShader(dev, &si);
     if (!vs || !fs) {
@@ -640,6 +1043,8 @@ static int setup(SDL_Renderer *r)
     depth_fmt = SDL_GPUTextureSupportsFormat(dev, SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTURETYPE_2D,
                                              SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)
                 ? SDL_GPU_TEXTUREFORMAT_D32_FLOAT : SDL_GPU_TEXTUREFORMAT_D24_UNORM;
+    depth_read = SDL_GPUTextureSupportsFormat(dev, depth_fmt, SDL_GPU_TEXTURETYPE_2D,
+                                              SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
     SDL_zero(pi);
     SDL_zero(vb);
     vb.slot = 0;
@@ -752,6 +1157,56 @@ static int setup(SDL_Renderer *r)
         otex = make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
                         OTEX_DIM, OTEX_DIM, OTEX_MAX, 1);
     }
+    if (depth_read) {   /* "Special FX": three attributes, premultiplied into the weather's layer
+         * (alpha 0: light added); no depth target: the shader reads the ground's depth and fades
+         * each one out as it nears the ground (no hard line where a puff meets it) */
+        SDL_GPUShader *svs, *sfs;
+        SDL_GPUGraphicsPipelineCreateInfo xi = pi;
+        SDL_GPUVertexBufferDescription svb = vb;
+        SDL_GPUVertexAttribute sva[3];
+        SDL_GPUColorTargetDescription sct = ct;
+        SDL_zero(si);
+        si.format = SDL_GPU_SHADERFORMAT_DXIL;
+        si.entrypoint = "main";
+        si.code = gpusfx_vert_dxil;
+        si.code_size = gpusfx_vert_dxil_len;
+        si.stage = SDL_GPU_SHADERSTAGE_VERTEX;
+        si.num_uniform_buffers = 1;
+        svs = SDL_CreateGPUShader(dev, &si);
+        si.code = gpusfx_dxil;
+        si.code_size = gpusfx_dxil_len;
+        si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
+        si.num_samplers = 1;
+        sfs = SDL_CreateGPUShader(dev, &si);
+        svb.pitch = sizeof(PortGlSfxVert);
+        sva[0] = va[0];
+        sva[1] = va[1];
+        sva[2] = va[1];
+        sva[2].location = 2;
+        sva[2].offset = 32;
+        sct.blend_state.enable_blend = true;
+        sct.blend_state.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        sct.blend_state.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        sct.blend_state.color_blend_op = SDL_GPU_BLENDOP_ADD;
+        sct.blend_state.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+        sct.blend_state.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA;
+        sct.blend_state.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+        xi.vertex_shader = svs;
+        xi.fragment_shader = sfs;
+        xi.vertex_input_state.vertex_buffer_descriptions = &svb;
+        xi.vertex_input_state.vertex_attributes = sva;
+        xi.vertex_input_state.num_vertex_attributes = 3;
+        xi.depth_stencil_state.enable_depth_test = false;
+        xi.depth_stencil_state.enable_depth_write = false;
+        xi.target_info.has_depth_stencil_target = false;
+        xi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_INVALID;
+        xi.target_info.color_target_descriptions = &sct;
+        sfx_pipe = svs && sfs ? SDL_CreateGPUGraphicsPipeline(dev, &xi) : NULL;
+        if (svs)
+            SDL_ReleaseGPUShader(dev, svs);
+        if (sfs)
+            SDL_ReleaseGPUShader(dev, sfs);
+    }
     {   /* the effects: four attributes, premultiplied over each other in the game's order */
         SDL_GPUShader *fvs, *ffs;
         SDL_GPUGraphicsPipelineCreateInfo fi = pi;
@@ -837,11 +1292,32 @@ static int setup(SDL_Renderer *r)
     texels = make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 64, 64, TEX_MAX, 1);
     ltabs = make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 256, 24, LT_MAX, 1);
     paltex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER, 256, 1, 1, 1);
-    if (!point || !trilin || !texels || !ltabs || !paltex || !colours || !fits) {
+    skytex = make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                      256, 256, 12, SKY_MIPS);
+    sky_key = 0;
+    refl_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                        RF_W, RF_H, 1, 1);
+    sky_rows_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R32G32B32A32_FLOAT,
+                            SDL_GPU_TEXTUREUSAGE_SAMPLER, 3, SKY_ROWS, 1, 1);
+    sky_soft_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                            256, 256, 1, 1);
+    sky_soft_key = 0;
+    ws_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                      PORT_WS_N + 1, PORT_WS_N + 1, 1, 1);
+    ws_tex_gen = 0;
+    grid_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R16G16_INT, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                        PORT_GL_WT_W, PORT_GL_WT_H, 1, 1);
+    hdtex = make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                     PORT_HD_DIM, PORT_HD_DIM, PORT_HD_SLOTS, PORT_HD_MIPS);
+    if (!hdtex)
+        port_log("GPU ground: no room for a ground pack's textures (%s)\n", SDL_GetError());
+    if (!point || !trilin || !texels || !ltabs || !paltex || !colours || !fits || !skytex || !refl_tex || !sky_rows_tex ||
+        !sky_soft_tex || !ws_tex || !grid_tex) {
         port_log("GPU ground: textures not made (%s), off\n", SDL_GetError());
         return 0;
     }
     port_gl_wx_on = wx_pipe != NULL;
+    port_gl_sfx_on = sfx_pipe != NULL;
     fx_ready = fx_pipe && fx_pics && linclamp;
     port_log("GPU rendering: on (%s, depth %s, texture filter %s, weather %s)\n", SDL_GetGPUDeviceDriver(dev),
              depth_fmt == SDL_GPU_TEXTUREFORMAT_D32_FLOAT ? "32-bit float" : "24-bit", filter ? "on" : "off",
@@ -856,6 +1332,9 @@ static int targets(int W, int H)
     SDL_PropertiesID p;
     if (shown && tw == W && th == H)
         return 1;
+    if (shown)                          /* (the draws queued that sample them first) */
+        SDL_FlushRenderer(g_r);
+    targets_gen++;
     if (shown)
         SDL_DestroyTexture(shown);
     if (color)
@@ -871,7 +1350,8 @@ static int targets(int W, int H)
     shown = NULL;
     color = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                      SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, W, H, 1, 1);
-    depth = make_tex(SDL_GPU_TEXTURETYPE_2D, depth_fmt, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, W, H, 1, 1);
+    depth = make_tex(SDL_GPU_TEXTURETYPE_2D, depth_fmt,
+                     SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | (depth_read ? SDL_GPU_TEXTUREUSAGE_SAMPLER : 0), W, H, 1, 1);
     wx_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                       SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, W, H, 1, 1);
     obj_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
@@ -921,6 +1401,39 @@ static int buffers(Uint32 vbytes, Uint32 tbytes)
         tbuf_size = tbuf ? ti.size : 0;
     }
     return vbuf && tbuf;
+}
+
+/* the water's sky (SKY_BYTES at d): for each of the 12 distance shades the cloud layer in colour
+ * (its colour numbers through the shade's row and the palette), and its mipmaps down to 1 x 1, so
+ * the water's reflection of far clouds is their blur, not specks */
+static void make_sky(uint8_t *d, const PortGlSky *sky, const uint32_t *pal)
+{
+    static uint8_t a[256 * 256 * 4], b[128 * 128 * 4];
+    int k, i, n, x, y;
+    for (k = 0; k < 12; k++) {
+        uint8_t *o = d + (size_t)k * SKY_LAYER;
+        for (i = 0; i < 256 * 256; i++) {
+            uint32_t c = pal[sky->shade[k][sky->cloud[i]]];
+            a[i * 4 + 0] = (uint8_t)(c >> 16);
+            a[i * 4 + 1] = (uint8_t)(c >> 8);
+            a[i * 4 + 2] = (uint8_t)c;
+            a[i * 4 + 3] = 255;
+        }
+        memcpy(o, a, 256 * 256 * 4);
+        o += 256 * 256 * 4;
+        for (n = 128; n >= 1; n /= 2) {         /* each level the mean of the one before's 2 x 2 */
+            for (y = 0; y < n; y++)
+                for (x = 0; x < n; x++)
+                    for (i = 0; i < 4; i++)
+                        b[(y * n + x) * 4 + i] = (uint8_t)((a[((2 * y) * 2 * n + 2 * x) * 4 + i] +
+                                                            a[((2 * y) * 2 * n + 2 * x + 1) * 4 + i] +
+                                                            a[((2 * y + 1) * 2 * n + 2 * x) * 4 + i] +
+                                                            a[((2 * y + 1) * 2 * n + 2 * x + 1) * 4 + i] + 2) >> 2);
+            memcpy(o, b, (size_t)n * n * 4);
+            memcpy(a, b, (size_t)n * n * 4);
+            o += (size_t)n * n * 4;
+        }
+    }
 }
 
 /* a texture's colours (64 x 64 colour numbers through the palette) and its mipmaps down to 1 x 1,
@@ -977,6 +1490,52 @@ static void make_fit(float *d, const uint8_t *lt, const uint32_t *pal, const dou
         d[(r * 2 + 0) * 4 + 3] = d[(r * 2 + 1) * 4 + 3] = 0;
 }
 
+/* the mipmaps and the fits made before (they were made again every picture: a third of the
+ * display's work, its light tables' least squares in doubles): by a hash of what they are made
+ * from (the texture or light table, the palette, for a fit the textures' colour weights) */
+#define MADE_N 512
+static struct {
+    uint32_t key;
+    int fit;
+    void *d;
+} made[MADE_N];
+static unsigned made_next;
+
+static uint32_t fnv(uint32_t h, const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    while (n--)
+        h = (h ^ *b++) * 16777619u;
+    return h;
+}
+
+/* the made one of key (fit: a fit's, else a mipmap's), else NULL (then *slot: where to keep it) */
+static void *made_get(uint32_t key, int fit, int *slot)
+{
+    uint32_t h = (key * 2654435761u) % MADE_N, k;
+    for (k = 0; k < 8; k++, h = (h + 1) % MADE_N)
+        if (made[h].d && made[h].key == key && made[h].fit == fit)
+            return made[h].d;
+    *slot = (int)(made_next++ % MADE_N);
+    return NULL;
+}
+
+static void *made_put(int slot, uint32_t key, int fit, size_t n)
+{
+    uint32_t h = (key * 2654435761u) % MADE_N, k;
+    for (k = 0; k < 8 && made[h].d && made[h].key != key; k++, h = (h + 1) % MADE_N)
+        ;
+    if (k == 8)                         /* (all 8 places taken: the round's next one) */
+        h = (uint32_t)slot;
+    if (!made[h].d || made[h].fit != fit) {
+        free(made[h].d);
+        made[h].d = malloc(n);
+    }
+    made[h].key = key;
+    made[h].fit = fit;
+    return made[h].d;
+}
+
 /* the weather (gpuwx shaders): its layer cleared, and the particles drawn into it under the
  * ground's depth.  A square of the map is about 8 m (a unit 2 m tall stands a quarter of one): the
  * rain falls at about 9 m a second, the snow at about 1 */
@@ -986,6 +1545,8 @@ static void weather_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const floa
     SDL_GPUDepthStencilTargetInfo wdi;
     SDL_GPURenderPass *wp;
     int draw = wx_pipe && (c->wx_kind == 0 || c->wx_kind == 1);
+    int sfx = sfx_pipe && sbuf && c->snv;   /* "Special FX", after the weather in its layer */
+    SDL_GPUColorTargetInfo sti;
     SDL_zero(wti);
     wti.texture = wx_tex;
     wti.load_op = SDL_GPU_LOADOP_CLEAR;
@@ -996,6 +1557,7 @@ static void weather_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const floa
     wdi.store_op = SDL_GPU_STOREOP_DONT_CARE;
     wdi.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
     wdi.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+    wdi.store_op = sfx ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE;  /* (read by Special FX) */
     wp = SDL_BeginGPURenderPass(cmd, &wti, 1, draw ? &wdi : NULL);
     if (draw) {
         const float *a = c->m;
@@ -1055,6 +1617,23 @@ static void weather_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const floa
         SDL_DrawGPUPrimitives(wp, 6, n, 0, 0);
     }
     SDL_EndGPURenderPass(wp);
+    if (sfx) {                          /* a pass of their own: the depth read, not a target */
+        SDL_GPUBufferBinding bb = { sbuf, 0 };
+        SDL_GPUTextureSamplerBinding db = { depth, point };
+        float t[8] = { c->sfx_time, cam[4], cam[5], 0, (float)c->GW, (float)c->GH, 0, 0 };
+        SDL_zero(sti);
+        sti.texture = wx_tex;
+        sti.load_op = SDL_GPU_LOADOP_LOAD;
+        sti.store_op = SDL_GPU_STOREOP_STORE;
+        wp = SDL_BeginGPURenderPass(cmd, &sti, 1, NULL);
+        SDL_BindGPUGraphicsPipeline(wp, sfx_pipe);
+        SDL_BindGPUVertexBuffers(wp, 0, &bb, 1);
+        SDL_BindGPUFragmentSamplers(wp, 0, &db, 1);
+        SDL_PushGPUVertexUniformData(cmd, 0, cam, 8 * sizeof(float));
+        SDL_PushGPUFragmentUniformData(cmd, 0, t, sizeof t);
+        SDL_DrawGPUPrimitives(wp, (Uint32)c->snv, 1, 0, 0);
+        SDL_EndGPURenderPass(wp);
+    }
 }
 
 /* the effects (port_gl_fx): each picture's slot on the card, uploading the ones it lacks (the
@@ -1177,16 +1756,22 @@ static void fx_pass(SDL_GPUCommandBuffer *cmd, const Capture *c)
 SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
 {
     Capture *c = capture;
-    Uint32 vbytes, tbytes, off, obytes, ooff, fxbytes;
+    Uint32 vbytes, tbytes, off, obytes, ooff, fxbytes, sbytes, skyoff, rfoff, rfbytes = 0, csoff, csbytes = 0, cboff,
+           cbbytes = 0, faroff, farbytes = 0, wsoff, wsbytes = 0, gdoff, gdbytes = 0;
+    int far_on = 0;                     /* the far land kept on the card is drawn */
+    float vu[112];
+    int sky_new = 0;
     uint8_t *m;
     SDL_GPUCommandBuffer *cmd;
     SDL_GPUCopyPass *cp;
     SDL_GPURenderPass *rp;
     SDL_GPUColorTargetInfo cti;
     SDL_GPUDepthStencilTargetInfo dti;
-    SDL_GPUTextureSamplerBinding sb[5];
+    SDL_GPUTextureSamplerBinding sb[7];
     SDL_GPUBufferBinding bb;
-    float cam[8], look[28];
+    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 48];
+    static uint8_t hd_up[HD_UP][PORT_HD_BYTES];     /* "Ground pack": the textures loaded for this picture */
+    int hd[TEX_MAX], hd_layer[HD_UP], nup = 0;
     int i;
 
     if (!port_gl || broken || !c || c->W <= 0 || c->H <= 0)
@@ -1204,11 +1789,143 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         return shown;
     drawn_serial = c->serial;
 
+    port_hd_frame();                    /* "Ground pack" (hdground.c): each texture's layer, if any */
+    for (i = 0; i < c->ntex; i++) {
+        int loaded;
+        hd[i] = port_hd_slot(c->tex_ptr[i], hdtex && nup < HD_UP ? hd_up[nup] : NULL, &loaded);
+        if (!hdtex)
+            hd[i] = -1;
+        else if (loaded)
+            hd_layer[nup++] = hd[i];
+    }
+
     vbytes = (Uint32)(c->nv * sizeof(GpuVert));
     obytes = (Uint32)(c->onv * sizeof(GpuObjVert));
     fxbytes = fx_prepare(c);
+    sbytes = (Uint32)(c->snv * sizeof(PortGlSfxVert));
     tbytes = (Uint32)c->ntex * (TEX_SIZE + MIP_BYTES) + (Uint32)c->nlt * (LT_SIZE + FIT_BYTES) + 1024 + vbytes +
-             (Uint32)c->opool_used + obytes + fxbytes;
+             (Uint32)c->opool_used + obytes + fxbytes + sbytes + (Uint32)nup * PORT_HD_BYTES;
+    if ((c->water || c->wg_on) && c->sky.clouds) {  /* the water's sky: made again when its clouds or colours
+                                                     * change */
+        uint32_t h = 2166136261u;
+        size_t j;
+        for (j = 0; j < sizeof c->sky.cloud; j++)
+            h = (h ^ c->sky.cloud[j]) * 16777619u;
+        for (j = 0; j < sizeof c->sky.shade; j++)
+            h = (h ^ pal[((const uint8_t *)c->sky.shade)[j]]) * 16777619u;
+        sky_new = (h | 1) != sky_key;
+        if (sky_new) {
+            sky_key = h | 1;
+            tbytes += SKY_BYTES;
+        }
+    }
+    if (c->far_gen && far_lock) {       /* the far land kept on the card: its mesh sent when new */
+        int k;
+        SDL_LockMutex(far_lock);
+        for (k = 0; k < FAR_SLOTS && far_slot[k].gen != c->far_gen; k++)
+            ;
+        if (k < FAR_SLOTS && c->far_gen != far_gpu_gen && far_slot[k].n)
+            farbytes = (Uint32)(far_slot[k].n * sizeof(PortGlFarVert));
+        far_on = k < FAR_SLOTS || c->far_gen == far_gpu_gen;
+        SDL_UnlockMutex(far_lock);
+        if (farbytes > far_vbuf_size) {
+            SDL_GPUBufferCreateInfo bi;
+            if (far_vbuf)
+                SDL_ReleaseGPUBuffer(dev, far_vbuf);
+            SDL_zero(bi);
+            bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+            bi.size = farbytes + farbytes / 4;
+            far_vbuf = SDL_CreateGPUBuffer(dev, &bi);
+            far_vbuf_size = far_vbuf ? bi.size : 0;
+            far_gpu_gen = 0;
+            if (!far_vbuf)
+                farbytes = 0, far_on = 0;
+        }
+        tbytes += farbytes;
+    }
+    memset(wg_u, 0, sizeof wg_u);       /* the water on the card: its values for the mixing shader */
+    if (c->wg_on) {
+        uint32_t fl = pal[c->sky.flat & 0xFF], fc = pal[c->fog_colour & 0xFF];
+        int k;
+        for (k = 0; k < 3; k++)         /* the ray (a float4 each: on), the camera, */
+            memcpy(wg_u + 4 * k, c->wg + 3 * k, 3 * sizeof(float));
+        wg_u[3] = 1;
+        memcpy(wg_u + 12, c->wg + 9, 4 * sizeof(float));
+        wg_u[16] = c->wg[13];           /* the eye above the water, the viewer (south, east, mod 256), the time */
+        wg_u[17] = fmodf(c->wg[15], 256.0f);
+        wg_u[18] = fmodf(c->wg[14], 256.0f);
+        wg_u[19] = fmodf(c->wg[16], 3600.0f);
+        wg_u[43] = c->wg[17];           /* the ripples */
+        wg_u[52] = c->ws_on && c->ws_gen == ws_tex_gen ? 1.0f : 0.0f;  /* the shallows, the viewer (x, y) */
+        wg_u[53] = c->wg[14];
+        wg_u[54] = c->wg[15];
+        wg_u[55] = (float)c->nrings;    /* the rings */
+        wg_u[56] = c->grid_nx ? 1.0f : 0.0f;    /* High's traced places: on, their step, the fade's rows */
+        wg_u[57] = (float)c->grid_st[0];
+        wg_u[58] = (float)c->grid_st[1];
+        wg_u[59] = (float)c->grid_st[2];
+        memcpy(wg_u + 60, c->rings, (size_t)c->nrings * 8 * sizeof(float));
+        if (c->wg[18] >= 0) {           /* the water's colour (the game's), else its colours' mean */
+            uint32_t wc = pal[(int)c->wg[18] & 0xFF];
+            wg_u[48] = ((wc >> 16) & 255) / 255.0f;
+            wg_u[49] = ((wc >> 8) & 255) / 255.0f;
+            wg_u[50] = (wc & 255) / 255.0f;
+        } else
+            for (k = 0xA2; k <= 0xAF; k++) {
+                wg_u[48] += ((pal[k] >> 16) & 255) / (255.0f * 14);
+                wg_u[49] += ((pal[k] >> 8) & 255) / (255.0f * 14);
+                wg_u[50] += (pal[k] & 255) / (255.0f * 14);
+            }
+        wg_u[20] = c->sky.height;       /* the sky */
+        wg_u[21] = c->sky.u0;
+        wg_u[22] = c->sky.v0;
+        wg_u[23] = c->sky.span;
+        wg_u[24] = ((fl >> 16) & 255) / 255.0f;
+        wg_u[25] = ((fl >> 8) & 255) / 255.0f;
+        wg_u[26] = (fl & 255) / 255.0f;
+        wg_u[27] = (float)c->sky.clouds;
+        memcpy(wg_u + 28, c->sky.dist, sizeof c->sky.dist);
+        wg_u[40] = c->fog_start;        /* the fog */
+        wg_u[41] = c->fog_end;
+        wg_u[42] = c->fog ? 1.0f : 0.0f;
+        wg_u[44] = ((fc >> 16) & 255) / 255.0f;
+        wg_u[45] = ((fc >> 8) & 255) / 255.0f;
+        wg_u[46] = (fc & 255) / 255.0f;
+    }
+    if (c->wg_on && c->grid_nx) {       /* High's traced places */
+        gdbytes = (Uint32)(c->grid_nx * c->grid_ny * 4);
+        tbytes += gdbytes;
+    }
+    if (c->ws_on && c->ws && c->ws_gen != ws_tex_gen) {     /* the shallows' field when new */
+        wsbytes = (Uint32)(PORT_WS_N + 1) * (PORT_WS_N + 1) * 2;
+        tbytes += wsbytes;
+    }
+    sky_on = 0;                         /* "True colour"'s clouds (port_gl_sky) */
+    if (c->sky_h > 0 && c->sky_h <= SKY_ROWS && c->sky_rows) {
+        csbytes = (Uint32)c->sky_h * 3 * 16;
+        tbytes += csbytes;
+        if (c->sky_key != sky_soft_key && c->sky_soft) {
+            cbbytes = 256 * 256 * 4;
+            tbytes += cbbytes;
+        }
+    }
+    rf_r0 = rf_r1 = 0;                  /* the water's reflections (port_gl_refl) */
+    if (refl_tex && c->refl_r1 > c->refl_r0 && c->W <= RF_W && c->refl_r1 <= RF_H) {
+        rfbytes = (Uint32)(c->refl_r1 - c->refl_r0) * (Uint32)c->W * 4;
+        tbytes += rfbytes;
+    }
+    if (sbytes > sbuf_size) {           /* "Special FX"'s vertices */
+        SDL_GPUBufferCreateInfo bi;
+        if (sbuf)
+            SDL_ReleaseGPUBuffer(dev, sbuf);
+        SDL_zero(bi);
+        bi.usage = SDL_GPU_BUFFERUSAGE_VERTEX;
+        bi.size = sbytes + sbytes / 2;
+        sbuf = SDL_CreateGPUBuffer(dev, &bi);
+        sbuf_size = sbuf ? bi.size : 0;
+        if (!sbuf)
+            return NULL;
+    }
     if ((Uint32)c->nfx * 6 * 64 > fxbuf_size) {     /* the effects' rectangles */
         SDL_GPUBufferCreateInfo bi;
         if (fxbuf)
@@ -1252,29 +1969,79 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     off += 1024;
     memcpy(m + off, c->v, vbytes);
     off += vbytes;
-    for (i = 0; i < c->ntex; i++) {     /* the colours and their mipmaps, the rows' fits (below) */
-        /* (made here and copied: each mip is made from the one before, and the transfer buffer is
-         * memory the card reads, slow to read back: 6 ms a picture made in it) */
-        static uint8_t mips[MIP_BYTES];
-        make_mips(mips, c->tex[i], pal);
-        memcpy(m + off + (size_t)i * MIP_BYTES, mips, MIP_BYTES);
-    }
-    off += (Uint32)c->ntex * MIP_BYTES;
     {
-        double wt[256];
-        size_t j;
-        for (i = 0; i < 256; i++)
-            wt[i] = 0.25;               /* (every colour a little: a fit for colours no texture has) */
-        for (i = 0; i < c->ntex; i++)
-            for (j = 0; j < TEX_SIZE; j++)
-                wt[c->tex[i][j]] += 1;
-        for (i = 0; i < c->nlt; i++)
-            make_fit((float *)(m + off + (size_t)i * FIT_BYTES), c->lt[i], pal, wt);
+        uint32_t pk = fnv(2166136261u, pal, 256 * sizeof *pal);    /* (the palette's part of the keys) */
+        for (i = 0; i < c->ntex; i++) { /* the colours and their mipmaps, the rows' fits (below) */
+            /* (made apart and copied: each mip is made from the one before, and the transfer buffer
+             * is memory the card reads, slow to read back: 6 ms a picture made in it) */
+            uint32_t key = fnv(pk, c->tex[i], TEX_SIZE);
+            int slot;
+            uint8_t *mips = made_get(key, 0, &slot);
+            if (!mips && (mips = made_put(slot, key, 0, MIP_BYTES)))
+                make_mips(mips, c->tex[i], pal);
+            if (mips)
+                memcpy(m + off + (size_t)i * MIP_BYTES, mips, MIP_BYTES);
+        }
+        off += (Uint32)c->ntex * MIP_BYTES;
+        {
+            double wt[256];
+            size_t j;
+            uint32_t wk;
+            for (i = 0; i < 256; i++)
+                wt[i] = 0.25;           /* (every colour a little: a fit for colours no texture has) */
+            for (i = 0; i < c->ntex; i++)
+                for (j = 0; j < TEX_SIZE; j++)
+                    wt[c->tex[i][j]] += 1;
+            wk = fnv(pk, wt, sizeof wt);
+            for (i = 0; i < c->nlt; i++) {
+                uint32_t key = fnv(wk, c->lt[i], LT_SIZE);
+                int slot;
+                float *fit = made_get(key, 1, &slot);
+                if (!fit && (fit = made_put(slot, key, 1, FIT_BYTES)))
+                    make_fit(fit, c->lt[i], pal, wt);
+                if (fit)
+                    memcpy(m + off + (size_t)i * FIT_BYTES, fit, FIT_BYTES);
+            }
+        }
     }
     ooff = off + (Uint32)c->nlt * FIT_BYTES;    /* the objects' texels, then their vertices */
     memcpy(m + ooff, c->opool, c->opool_used);
     memcpy(m + ooff + c->opool_used, c->ov, obytes);
     fx_fill(c, m + ooff + c->opool_used + obytes);
+    memcpy(m + ooff + c->opool_used + obytes + fxbytes, c->sv, sbytes);
+    for (i = 0; i < nup; i++)           /* the ground pack's textures loaded */
+        memcpy(m + ooff + c->opool_used + obytes + fxbytes + sbytes + (size_t)i * PORT_HD_BYTES, hd_up[i], PORT_HD_BYTES);
+    skyoff = ooff + (Uint32)c->opool_used + obytes + fxbytes + sbytes + (Uint32)nup * PORT_HD_BYTES;
+    if (sky_new)                        /* the water's sky: each shade's clouds in colour, mipmapped */
+        make_sky(m + skyoff, &c->sky, pal);
+    rfoff = skyoff + (sky_new ? SKY_BYTES : 0);
+    if (rfbytes)
+        memcpy(m + rfoff, c->refl + (size_t)c->refl_r0 * c->W, rfbytes);
+    csoff = rfoff + rfbytes;
+    cboff = csoff + csbytes;
+    faroff = cboff + cbbytes;
+    wsoff = faroff + farbytes;
+    if (wsbytes)
+        memcpy(m + wsoff, c->ws, wsbytes);
+    gdoff = wsoff + wsbytes;
+    if (gdbytes)
+        memcpy(m + gdoff, c->grid, gdbytes);
+    if (farbytes) {                     /* (the mesh again under the lock: it may have gone since) */
+        int k;
+        SDL_LockMutex(far_lock);
+        for (k = 0; k < FAR_SLOTS && far_slot[k].gen != c->far_gen; k++)
+            ;
+        if (k < FAR_SLOTS && far_slot[k].n * sizeof(PortGlFarVert) == farbytes)
+            memcpy(m + faroff, far_slot[k].v, farbytes);
+        else
+            farbytes = 0, far_on = 0;
+        SDL_UnlockMutex(far_lock);
+    }
+    if (csbytes) {                      /* (a row's 12 values: 3 texels of 4) */
+        memcpy(m + csoff, c->sky_rows, csbytes);
+        if (cbbytes)
+            memcpy(m + cboff, c->sky_soft, cbbytes);
+    }
     SDL_UnmapGPUTransferBuffer(dev, tbuf);
 
     cmd = SDL_AcquireGPUCommandBuffer(dev);
@@ -1354,6 +2121,11 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         SDL_UploadToGPUBuffer(cp, &src, &dst, true);
     }
     fx_upload(c, cp, ooff + (Uint32)c->opool_used + obytes);
+    if (sbytes) {
+        SDL_GPUTransferBufferLocation src = { tbuf, ooff + (Uint32)c->opool_used + obytes + fxbytes };
+        SDL_GPUBufferRegion dst = { sbuf, 0, sbytes };
+        SDL_UploadToGPUBuffer(cp, &src, &dst, true);
+    }
     for (i = 0; i < c->nlt; i++) {
         SDL_GPUTextureTransferInfo src = { tbuf, off + (Uint32)i * FIT_BYTES, 2, 24 };
         SDL_GPUTextureRegion dst;
@@ -1364,6 +2136,107 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         dst.h = 24;
         dst.d = 1;
         SDL_UploadToGPUTexture(cp, &src, &dst, false);
+    }
+    for (i = 0; i < nup; i++) {         /* the ground pack's textures loaded, their mipmaps */
+        Uint32 o = ooff + (Uint32)c->opool_used + obytes + fxbytes + sbytes + (Uint32)i * PORT_HD_BYTES;
+        int lv, n;
+        for (lv = 0, n = PORT_HD_DIM; lv < PORT_HD_MIPS; lv++, n /= 2) {
+            SDL_GPUTextureTransferInfo src = { tbuf, o, (Uint32)n, (Uint32)n };
+            SDL_GPUTextureRegion dst;
+            SDL_zero(dst);
+            dst.texture = hdtex;
+            dst.mip_level = (Uint32)lv;
+            dst.layer = (Uint32)hd_layer[i];
+            dst.w = dst.h = (Uint32)n;
+            dst.d = 1;
+            SDL_UploadToGPUTexture(cp, &src, &dst, false);
+            o += (Uint32)n * n * 4;
+        }
+    }
+    if (sky_new) {
+        Uint32 o = skyoff;
+        int k, lv, n;
+        for (k = 0; k < 12; k++)
+            for (lv = 0, n = 256; lv < SKY_MIPS; lv++, n /= 2) {
+                SDL_GPUTextureTransferInfo src = { tbuf, o, (Uint32)n, (Uint32)n };
+                SDL_GPUTextureRegion dst;
+                SDL_zero(dst);
+                dst.texture = skytex;
+                dst.mip_level = (Uint32)lv;
+                dst.layer = (Uint32)k;
+                dst.w = dst.h = (Uint32)n;
+                dst.d = 1;
+                SDL_UploadToGPUTexture(cp, &src, &dst, false);
+                o += (Uint32)n * n * 4;
+            }
+    }
+    if (rfbytes) {
+        SDL_GPUTextureTransferInfo src = { tbuf, rfoff, (Uint32)c->W, (Uint32)(c->refl_r1 - c->refl_r0) };
+        SDL_GPUTextureRegion dst;
+        SDL_zero(dst);
+        dst.texture = refl_tex;
+        dst.y = (Uint32)c->refl_r0;
+        dst.w = (Uint32)c->W;
+        dst.h = (Uint32)(c->refl_r1 - c->refl_r0);
+        dst.d = 1;
+        SDL_UploadToGPUTexture(cp, &src, &dst, false);
+        rf_w = c->W;
+        rf_h = c->H;
+        rf_r0 = c->refl_r0;
+        rf_r1 = c->refl_r1;
+        memcpy(rf_sky, c->rsky, sizeof rf_sky);
+    }
+    if (gdbytes) {
+        SDL_GPUTextureTransferInfo src = { tbuf, gdoff, (Uint32)c->grid_nx, (Uint32)c->grid_ny };
+        SDL_GPUTextureRegion dst;
+        SDL_zero(dst);
+        dst.texture = grid_tex;
+        dst.w = (Uint32)c->grid_nx;
+        dst.h = (Uint32)c->grid_ny;
+        dst.d = 1;
+        SDL_UploadToGPUTexture(cp, &src, &dst, false);
+    }
+    if (wsbytes) {
+        SDL_GPUTextureTransferInfo src = { tbuf, wsoff, PORT_WS_N + 1, PORT_WS_N + 1 };
+        SDL_GPUTextureRegion dst;
+        SDL_zero(dst);
+        dst.texture = ws_tex;
+        dst.w = dst.h = PORT_WS_N + 1;
+        dst.d = 1;
+        SDL_UploadToGPUTexture(cp, &src, &dst, false);
+        ws_tex_gen = c->ws_gen;
+    }
+    if (farbytes) {
+        SDL_GPUTransferBufferLocation src = { tbuf, faroff };
+        SDL_GPUBufferRegion dst = { far_vbuf, 0, farbytes };
+        SDL_UploadToGPUBuffer(cp, &src, &dst, false);
+        far_gpu_gen = c->far_gen;
+        far_gpu_n = farbytes / sizeof(PortGlFarVert);
+    }
+    if (far_on && far_gpu_gen != c->far_gen)
+        far_on = 0;                     /* (not sent: the game's far land shows) */
+    if (csbytes) {
+        SDL_GPUTextureTransferInfo src = { tbuf, csoff, 3, (Uint32)c->sky_h };
+        SDL_GPUTextureRegion dst;
+        SDL_zero(dst);
+        dst.texture = sky_rows_tex;
+        dst.w = 3;
+        dst.h = (Uint32)c->sky_h;
+        dst.d = 1;
+        SDL_UploadToGPUTexture(cp, &src, &dst, false);
+        if (cbbytes) {
+            SDL_GPUTextureTransferInfo s2 = { tbuf, cboff, 256, 256 };
+            SDL_zero(dst);
+            dst.texture = sky_soft_tex;
+            dst.w = dst.h = 256;
+            dst.d = 1;
+            SDL_UploadToGPUTexture(cp, &s2, &dst, false);
+            sky_soft_key = c->sky_key;
+        }
+        sky_on = sky_soft_key == c->sky_key;
+        sky_w = c->W;
+        sky_h = c->H;
+        memcpy(sky_glow, c->glow, sizeof sky_glow);
     }
     SDL_EndGPUCopyPass(cp);
 
@@ -1394,22 +2267,40 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         cam[6] = cam[7] = 0;
     }
     rp = SDL_BeginGPURenderPass(cmd, &cti, 1, &dti);
-    if (vbytes) {
+    memset(vu, 0, sizeof vu);           /* the vertex shader's: the projection, and for the far land kept on
+                                         * the card its view, square and layers (mode 1) */
+    memcpy(vu, cam, sizeof cam);
+    if (far_on) {
+        for (i = 0; i < 3; i++) {
+            vu[12 + 4 * i] = c->m[3 * i];
+            vu[13 + 4 * i] = c->m[3 * i + 1];
+            vu[14 + 4 * i] = c->m[3 * i + 2];
+        }
+        memcpy(vu + 24, c->mz, sizeof c->mz);
+        vu[28] = c->far_d[0];
+        vu[29] = c->far_d[1];
+        memcpy(vu + 32, c->far_tex, sizeof c->far_tex);
+        memcpy(vu + 96, c->far_lt, sizeof c->far_lt);
+    }
+    if (vbytes || far_on) {
         memset(look, 0, sizeof look);
         look[0] = (float)filter;
-        if (c->fog) {                   /* the fog: start, end, its colour; the view's inverse */
+        look[1] = c->sfx_time;
+        {                               /* the view's inverse (the fog, the burnt patches); the fog: start, end, its colour */
             const float *a = c->m;
             float det = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6]) +
                         a[2] * (a[3] * a[7] - a[4] * a[6]);
             uint32_t fc = pal[c->fog_colour & 0xFF];
             if (det != 0) {
                 float k = 1 / det;
-                look[4] = c->fog_start;
-                look[5] = c->fog_end;
-                look[6] = 1;
-                look[8] = ((fc >> 16) & 255) / 255.0f;
-                look[9] = ((fc >> 8) & 255) / 255.0f;
-                look[10] = (fc & 255) / 255.0f;
+                if (c->fog) {
+                    look[4] = c->fog_start;
+                    look[5] = c->fog_end;
+                    look[6] = 1;
+                    look[8] = ((fc >> 16) & 255) / 255.0f;
+                    look[9] = ((fc >> 8) & 255) / 255.0f;
+                    look[10] = (fc & 255) / 255.0f;
+                }
                 look[12] = (a[4] * a[8] - a[5] * a[7]) * k;     /* rows of the inverse */
                 look[13] = (a[2] * a[7] - a[1] * a[8]) * k;
                 look[14] = (a[1] * a[5] - a[2] * a[4]) * k;
@@ -1422,6 +2313,42 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
                 look[24] = c->mz[0];
                 look[25] = c->mz[1];
                 look[26] = c->mz[2];
+            }
+        }
+        for (i = 0; i < c->nlights; i++) {  /* "Special FX"'s lights on the ground */
+            memcpy(look + 28 + 4 * i, c->lights[i], 4 * sizeof(float));
+            memcpy(look + 28 + 4 * PORT_GL_LIGHTS + 4 * i, c->lights[i] + 4, 4 * sizeof(float));
+        }
+        for (i = 0; i < c->nscorch; i++) {  /* ... and its burnt patches */
+            memcpy(look + 28 + 8 * PORT_GL_LIGHTS + 4 * i, c->scorch[i], 4 * sizeof(float));
+            memcpy(look + 28 + 8 * PORT_GL_LIGHTS + 4 * PORT_GL_SCORCH + 4 * i, c->scorch[i] + 4, 4 * sizeof(float));
+        }
+        for (i = 0; i < c->ntex; i++)   /* each texture's ground pack layer + 1 (0: none) */
+            look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + i] = (float)(hd[i] + 1);
+        if (c->water) {                 /* the card's water: on, the viewer (south, east), the time; the sky; the water
+                                         * colours; the layers' states */
+            float *w = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX;
+            uint32_t fc = pal[c->sky.flat & 0xFF];
+            w[0] = 1;
+            w[1] = fmodf(c->water_y, 256.0f);
+            w[2] = fmodf(c->water_x, 256.0f);
+            w[3] = fmodf(c->water_t, 3600.0f);
+            w[4] = c->sky.height;
+            w[5] = c->sky.u0;
+            w[6] = c->sky.v0;
+            w[7] = c->sky.span;
+            w[8] = ((fc >> 16) & 255) / 255.0f;
+            w[9] = ((fc >> 8) & 255) / 255.0f;
+            w[10] = (fc & 255) / 255.0f;
+            w[11] = (float)c->sky.clouds;
+            memcpy(w + 12, c->sky.dist, sizeof c->sky.dist);
+            memcpy(w + 24, c->water_bits, sizeof c->water_bits);
+            for (i = 0; i < c->ntex; i++) {     /* each layer's water state, 2 bits */
+                int k;
+                for (k = 0; k < c->nwater && c->water_tex[k] != c->tex_ptr[i]; k++)
+                    ;
+                if (k < c->nwater)
+                    ((uint32_t *)(w + 32))[i >> 4] |= (uint32_t)c->water_state[k] << ((i & 15) * 2);
             }
         }
         SDL_BindGPUGraphicsPipeline(rp, pipe);
@@ -1438,10 +2365,22 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         sb[3].sampler = trilin;
         sb[4].texture = fits;
         sb[4].sampler = point;
-        SDL_BindGPUFragmentSamplers(rp, 0, sb, 5);
-        SDL_PushGPUVertexUniformData(cmd, 0, cam, sizeof cam);
+        sb[5].texture = hdtex ? hdtex : colours;
+        sb[5].sampler = trilin;
+        sb[6].texture = skytex;
+        sb[6].sampler = trilin;
+        SDL_BindGPUFragmentSamplers(rp, 0, sb, 7);
+        SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof vu);
         SDL_PushGPUFragmentUniformData(cmd, 0, look, sizeof look);
-        SDL_DrawGPUPrimitives(rp, (Uint32)c->nv, 1, 0, 0);
+        if (c->nv)
+            SDL_DrawGPUPrimitives(rp, (Uint32)c->nv, 1, 0, 0);
+        if (far_on && far_gpu_n) {      /* the far land kept on the card */
+            vu[8] = 1;
+            bb.buffer = far_vbuf;
+            SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
+            SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof vu);
+            SDL_DrawGPUPrimitives(rp, (Uint32)far_gpu_n, 1, 0, 0);
+        }
     }
     SDL_EndGPURenderPass(rp);
     {   /* the objects (gpuobj shaders): their layer cleared, their polygons in the game's order */
@@ -1500,18 +2439,30 @@ const uint16_t *port_gl_mask(void *capture, int row)
     return c->mask + (size_t)row * c->W;
 }
 
+const uint16_t *port_gl_mask_any(void *capture, int row)
+{
+    const Capture *c = capture;
+    if (!port_gl || broken || !c || !c->mask || row < 0 || row >= c->H)
+        return NULL;
+    return c->mask + (size_t)row * c->W;
+}
+
 SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy, float a)
 {
-    float map[4];
-    if (!port_gl || broken || r != g_r || !color || !wx_tex || !obj_tex || !fx_tex)
+    float map[32 + 260 + 60 + PORT_GL_RINGS * 8];
+    if (!port_gl || broken || r != g_r || !color || !wx_tex || !obj_tex || !fx_tex || !refl_tex || !sky_rows_tex)
         return NULL;
-    if (mix && mix_for != color) {      /* a new picture size: made again with the new target */
+    /* a new picture size: made again with the new targets (by their generation, not the colour
+     * target's address: a new one can get the old one's, and the state went on sampling the old
+     * textures, freed: a crash when mouselook's margin changed the size, platform.c ml_late) */
+    if (mix && mix_gen != targets_gen) {
+        SDL_FlushRenderer(r);           /* (the draws queued with it first) */
         SDL_DestroyGPURenderState(mix);
         mix = NULL;
     }
     if (!mix) {
         SDL_GPURenderStateCreateInfo ri;
-        SDL_GPUTextureSamplerBinding sb[4];
+        SDL_GPUTextureSamplerBinding sb[10];
         if (!mix_sh) {
             SDL_GPUShaderCreateInfo si;
             SDL_zero(si);
@@ -1520,7 +2471,7 @@ SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy,
             si.code = gpuland_mix_dxil;
             si.code_size = gpuland_mix_dxil_len;
             si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-            si.num_samplers = 5;
+            si.num_samplers = 11;
             si.num_uniform_buffers = 1;
             mix_sh = SDL_CreateGPUShader(dev, &si);
             if (!mix_sh) {
@@ -1537,9 +2488,21 @@ SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy,
         sb[2].sampler = point;
         sb[3].texture = fx_tex;
         sb[3].sampler = point;
+        sb[4].texture = refl_tex;
+        sb[4].sampler = point;
+        sb[5].texture = sky_rows_tex;
+        sb[5].sampler = point;
+        sb[6].texture = sky_soft_tex;
+        sb[6].sampler = trilin;         /* (linear, wrapping) */
+        sb[7].texture = skytex;         /* the water's sky (the water on the card) */
+        sb[7].sampler = trilin;
+        sb[8].texture = ws_tex;         /* ... its shallows */
+        sb[8].sampler = linclamp ? linclamp : point;
+        sb[9].texture = grid_tex;       /* ... High's traced places */
+        sb[9].sampler = point;
         SDL_zero(ri);
         ri.fragment_shader = mix_sh;
-        ri.num_sampler_bindings = 4;
+        ri.num_sampler_bindings = 10;
         ri.sampler_bindings = sb;
         mix = SDL_CreateGPURenderState(r, &ri);
         if (!mix) {
@@ -1548,11 +2511,30 @@ SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy,
             return NULL;
         }
         mix_for = color;
+        mix_gen = targets_gen;
+        port_gl_refl_ok = 1;
+        port_gl_sky_ok = 1;
     }
     map[0] = sx;
     map[1] = sy;
     map[2] = oy;
     map[3] = a;
+    map[4] = (float)rf_w;               /* the water's reflections: the canvas, the rows marked */
+    map[5] = (float)rf_h;
+    map[6] = (float)rf_r0;
+    map[7] = (float)rf_r1;
+    map[8] = rf_sky[0];
+    map[9] = rf_sky[1];
+    map[10] = rf_sky[2];
+    map[11] = 0;
+    /* "True colour"'s clouds: on, the canvas; the glow (truecol.c), the colour settings */
+    map[12] = sky_on ? 1.0f : 0.0f;
+    map[13] = (float)sky_w;
+    map[14] = (float)sky_h;
+    map[15] = 0;
+    memcpy(map + 16, sky_glow, sizeof sky_glow);
+    memcpy(map + 32, grade, sizeof grade);
+    memcpy(map + 32 + 260, wg_u, sizeof wg_u);
     SDL_SetGPURenderStateFragmentUniforms(mix, 0, map, sizeof map);
     return mix;
 }
