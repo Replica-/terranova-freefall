@@ -332,6 +332,8 @@ int port_shadows = 1;
 int port_ground_variety = 1;            /* "Ground variety" (screen_variety; FREEFALL_GROUND_VARIETY=bits
                                          * 1 the colour's drift, 2 the grain, 4 the squares' turns) */
 int port_wet_ground = 1;                /* the rain wets the land (FREEFALL_WET=0 turns it off for testing) */
+int port_daylight = 1;                  /* "Daylight" (screen_daylight): the sky's fill in the shade, the
+                                         * valleys' occlusion, the distance's blue, the colours graded */
 int port_materials = 1;                 /* the ground's materials (gpufar.c ground_materials: the rain and the
                                          * sun on them; FREEFALL_MATERIALS=0 turns them off for testing) */
 
@@ -1664,7 +1666,7 @@ static int setup(SDL_Renderer *r)
             SDL_ReleaseGPUShader(dev, ofs2);
         mtm_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
                            0x200, 0x200, 1, 1);
-        slm_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        slm_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
                            SLM_TEX, SLM_TEX, 1, 1);
         shmap = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
                          SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, SH_DIM, SH_DIM, 1, 1);
@@ -2517,7 +2519,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     SDL_GPUDepthStencilTargetInfo dti;
     SDL_GPUTextureSamplerBinding sb[11];
     SDL_GPUBufferBinding bb;
-    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12 + 4 + 4 + 8];
+    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12 + 4 + 4 + 8 + 4];
     float sh_rows[12], sh_recv[16];     /* the shadows: the sun's view, the receivers' and their values */
     int sh_on = 0;
     static uint8_t hd_up[HD_UP][2 * PORT_HD_BYTES]; /* "Ground pack": the textures loaded for this picture,
@@ -2667,7 +2669,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         tbytes += mmbytes;
     }
     if (c->slm && slm_tex && c->slm_gen != slm_tex_gen) {   /* the sun's light on the land, when new */
-        slbytes = (Uint32)SLM_TEX * SLM_TEX * 2;
+        slbytes = (Uint32)SLM_TEX * SLM_TEX * 4;
         tbytes += slbytes;
     }
     if (c->ws_on && c->ws && c->ws_gen != ws_tex_gen) {     /* the shallows' field when new */
@@ -3242,6 +3244,28 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
                     q[2] = w[2] / n;
                     q[3] = c->sun_k;
                 }
+            }
+        }
+        if (port_daylight && c->sun_on && c->wx_kind != 0) {   /* "Daylight": its parts (bits), the sun on the map */
+            static int bits = -1;
+            float *q = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12 + 4 + 4;
+            if (bits < 0) {
+                const char *e = SDL_getenv("FREEFALL_DAYLIGHT");
+                bits = e ? SDL_atoi(e) : 15;
+            }
+            if (bits) {
+                float w[3], n;          /* (south, up, east) */
+                w[0] = look[12] * c->sun[0] + look[13] * c->sun[1] + look[14] * c->sun[2];
+                w[1] = (look[16] * c->sun[0] + look[17] * c->sun[1] + look[18] * c->sun[2]) / 24;
+                w[2] = look[20] * c->sun[0] + look[21] * c->sun[1] + look[22] * c->sun[2];
+                n = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+                if (n > 1e-6f && w[1] > 0 && q[3] == 0) {
+                    q[0] = w[0] / n;
+                    q[1] = w[1] / n;
+                    q[2] = w[2] / n;
+                    q[3] = c->sun_k;
+                }
+                q[8] = (float)bits;
             }
         }
         if (sh_on)                      /* the shadows: the receivers' view of the sun's map, its values */

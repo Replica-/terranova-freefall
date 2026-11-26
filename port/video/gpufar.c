@@ -299,7 +299,7 @@ float port_gl_sun_h[2];
  * Made again for a new map (port_map_gen) or another sun */
 #define SLM_K 4
 #define SLM_DIM (0x200 * SLM_K)
-static uint8_t slm[SLM_DIM * SLM_DIM * 2];
+static uint8_t slm[SLM_DIM * SLM_DIM * 4];   /* the angle, the sun seen, the sky seen (occlusion), - */
 static float slm_c0, slm_c1;
 static unsigned slm_gen;
 static unsigned long slm_key;
@@ -333,6 +333,7 @@ static void sun_lightmap(const float L[3])
     static float lamc[0x201][0x201];    /* each corner's n . sun */
     static float hc[0x201][0x201];      /* ... its height (squares) */
     static uint8_t vis[0x201][0x201];   /* ... the sun seen from it (0 / 255) */
+    static float occ[0x201][0x201];     /* ... the sky seen from it (1 open, less in a valley) */
     static float bmax[0x40][0x40];      /* the highest corner of each 8 x 8 squares (and its edges) */
     unsigned long key = port_map_gen() * 2654435761u;
     double sx = 0, sy = 0, sxx = 0, sxy = 0, nn = 0;
@@ -361,6 +362,28 @@ static void sun_lightmap(const float L[3])
                 float row = (float)(15 - ((*(ushort *)far_cell(x, y) >> 6) & 0xE));
                 sx += lam, sy += row, sxx += lam * lam, sxy += lam * row, nn++;
             }
+        }
+    /* the sky seen from each corner: in 8 directions the land's highest rise over it within 12
+     * squares (its slope's angle), the sky's share above it (an open plain 1, a valley less) */
+    for (y = 0; y <= 0x200; y++)
+        for (x = 0; x <= 0x200; x++) {
+            static const int dir[8][2] = { { 1, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 }, { 0, -1 }, { 1, -1 } };
+            static const int rad[5] = { 1, 2, 4, 7, 12 };
+            float sum = 0;
+            int dd, r;
+            for (dd = 0; dd < 8; dd++) {
+                float best = 0, len = dd & 1 ? 1.41421f : 1.0f;
+                for (r = 0; r < 5; r++) {
+                    long px = x + dir[dd][0] * rad[r], py = y + dir[dd][1] * rad[r];
+                    float s;
+                    px = px < 0 ? 0 : px > 0x200 ? 0x200 : px;
+                    py = py < 0 ? 0 : py > 0x200 ? 0x200 : py;
+                    s = (hc[py][px] - hc[y][x]) / (rad[r] * len);
+                    best = s > best ? s : best;
+                }
+                sum += atanf(best) / 1.5707963f;
+            }
+            occ[y][x] = 1 - sum / 8;
         }
     for (y = 0; y < 0x40; y++)
         for (x = 0; x < 0x40; x++) {
@@ -416,8 +439,11 @@ static void sun_lightmap(const float L[3])
                   (lamc[cy + 1][cx] * (1 - ax) + lamc[cy + 1][cx + 1] * ax) * ay;
             v = (vis[cy][cx] * (1 - ax) + vis[cy][cx + 1] * ax) * (1 - ay) +
                 (vis[cy + 1][cx] * (1 - ax) + vis[cy + 1][cx + 1] * ax) * ay;
-            slm[(y * SLM_DIM + x) * 2] = (uint8_t)(lam * 255 + 0.5f);
-            slm[(y * SLM_DIM + x) * 2 + 1] = (uint8_t)(v + 0.5f);
+            slm[(y * SLM_DIM + x) * 4] = (uint8_t)(lam * 255 + 0.5f);
+            slm[(y * SLM_DIM + x) * 4 + 1] = (uint8_t)(v + 0.5f);
+            slm[(y * SLM_DIM + x) * 4 + 2] = (uint8_t)(((occ[cy][cx] * (1 - ax) + occ[cy][cx + 1] * ax) * (1 - ay) +
+                                                        (occ[cy + 1][cx] * (1 - ax) + occ[cy + 1][cx + 1] * ax) * ay) * 255 + 0.5f);
+            slm[(y * SLM_DIM + x) * 4 + 3] = 255;
         }
     slm_c1 = nn * sxx - sx * sx > 1e-9 ? (float)((nn * sxy - sx * sy) / (nn * sxx - sx * sx)) : 0;
     slm_c0 = (float)((sy - slm_c1 * sx) / (nn > 0 ? nn : 1));
@@ -525,8 +551,8 @@ float port_gl_sun_seen(float east, float south)
         return 1;
     x = (long)fx, y = (long)fy;
     ax = fx - x, ay = fy - y;
-    return ((slm[(y * SLM_DIM + x) * 2 + 1] * (1 - ax) + slm[(y * SLM_DIM + x + 1) * 2 + 1] * ax) * (1 - ay) +
-            (slm[((y + 1) * SLM_DIM + x) * 2 + 1] * (1 - ax) + slm[((y + 1) * SLM_DIM + x + 1) * 2 + 1] * ax) * ay) /
+    return ((slm[(y * SLM_DIM + x) * 4 + 1] * (1 - ax) + slm[(y * SLM_DIM + x + 1) * 4 + 1] * ax) * (1 - ay) +
+            (slm[((y + 1) * SLM_DIM + x) * 4 + 1] * (1 - ax) + slm[((y + 1) * SLM_DIM + x + 1) * 4 + 1] * ax) * ay) /
            255.0f;
 }
 

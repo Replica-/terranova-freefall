@@ -47,7 +47,7 @@ VK(binding(12, 2)) Texture2DArray<float4> skytex : register(t6, space2);  /* the
 VK(binding(13, 2)) SamplerState skys : register(s6, space2);
 VK(binding(14, 2)) Texture2D<float> shmap : register(t7, space2);           /* the sun's depth map (the shadows) */
 VK(binding(15, 2)) SamplerComparisonState shs : register(s7, space2);
-VK(binding(16, 2)) Texture2D<float2> slmap : register(t8, space2);          /* the sun's light on the land: its angle,
+VK(binding(16, 2)) Texture2D<float4> slmap : register(t8, space2);          /* the sun's light on the land: its angle,
                                                                           * the sun seen (the hills' shadows) */
 VK(binding(17, 2)) SamplerState slms : register(s8, space2);
 VK(binding(18, 2)) Texture2DArray<float4> hdn : register(t9, space2);     /* the ground pack's normal maps */
@@ -91,6 +91,7 @@ cbuffer Look : register(b0, space3) {
     float4 rain;        /* the rain on the land: on, how hard, the time (s) */
     float4 sunm;        /* the sun on the map (south, up, east), how much of the light it gives (0: none) */
     float4 matp;        /* the ground's materials: on (their map, gpufar.c ground_materials) */
+    float4 dayp;        /* "Daylight": its parts (bits, daylit) */
 };
 
 static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
@@ -610,6 +611,50 @@ float3 rained(float3 c, float3 view, float tpp, float4 m)
     return saturate(c);
 }
 
+
+/* ------------------------------------------------------------ "Daylight" (gpuland.c; dayp.x its parts:
+ * 1 the sky's fill, 2 the valleys, 4 the distance's blue, 8 the grade), in the sun, not in the rain:
+ *  - the sky's fill: in the shade (the hills' or the slope's away from the sun) the light is the
+ *    sky's, cooler: the colour tinted toward the planet's haze pushed to blue;
+ *  - the valleys: the sky seen from the land (baked with the sun's light, gpufar.c) darkens a
+ *    little where the land around rises;
+ *  - the distance's blue: the land fades toward the sky's blue with distance before the fog;
+ *  - the grade: a little more contrast and colour. */
+static float g_lam = 1, g_occ = 1;      /* the sun's angle here (0..1), the sky seen (the bake's) */
+
+float3 sky_tint()
+{
+    float3 f = fog_colour.rgb;
+    float l = max(dot(f, float3(0.3, 0.55, 0.15)), 0.05);
+    return normalize(lerp(float3(0.78, 0.9, 1.25), f / l, 0.3)) * 1.732;
+}
+
+float3 daylit(float3 c, float3 view)
+{
+    uint b = (uint)round(dayp.x);
+    if (b == 0u || sunm.w <= 0.0)
+        return c;
+    if (b & 2u)
+        c *= lerp(1.0, saturate(g_occ * 1.2), 0.7);
+    if (b & 1u) {                       /* (the shade a little cool, the sun a little warm: the two apart) */
+        float shade = saturate(max(1.0 - g_sun, 1.0 - g_lam * 2.2));
+        c *= lerp(float3(1.04, 1.0, 0.94), sky_tint(), shade * 0.14);
+    }
+    if (b & 4u) {
+        float3 p = view - mz.xyz;
+        float d = length(float2(dot(inv0.xyz, p), dot(inv2.xyz, p)));
+        float a = (1.0 - exp(-d / 110.0)) * 0.2;
+        float3 blue = lerp(fog_colour.rgb, sky_tint() * max(dot(fog_colour.rgb, float3(0.3, 0.55, 0.15)), 0.3) * 0.85, 0.5);
+        c = lerp(c, blue, a);
+    }
+    if (b & 8u) {
+        float l = dot(c, float3(0.3, 0.55, 0.15));
+        c = lerp(float3(l, l, l), c, 1.18);
+        c = (c - 0.42) * 1.1 + 0.42;
+    }
+    return saturate(c);
+}
+
 float4 main(PSInput i) : SV_Target0
 {
     g_px = i.pos.xy * sglow_px.xy;
@@ -620,8 +665,10 @@ float4 main(PSInput i) : SV_Target0
     if (slp.x > 0.5) {                  /* the sun's light, smooth: the light row from the slope at this point */
         float3 pv = i.view - mz.xyz;
         float2 se = float2(dot(inv0.xyz, pv), dot(inv2.xyz, pv)) + slv.xy;
-        float2 sl = slmap.SampleLevel(slms, float2(se.y, se.x) / 512.0, 0.0);
+        float4 sl = slmap.SampleLevel(slms, float2(se.y, se.x) / 512.0, 0.0);
         g_sun = sl.y;
+        g_lam = sl.x;
+        g_occ = sl.z;
         L = slp.y + slp.z * sl.x;
     }
     /* texels per pixel (before any branch: the derivatives need every pixel of the quad) */
@@ -675,7 +722,7 @@ float4 main(PSInput i) : SV_Target0
         c = variety(c, map_at(i.view), tpp);
         if (mark >= 0)
             c = burnt(c, sq, mark, tpp, i.view);
-        c = rained(watered(lit_fit(c, L, lt), i.uv, layer, L, lt, tpp, i.view), i.view, tpp, material_at(i.view));
+        c = daylit(rained(watered(lit_fit(c, L, lt), i.uv, layer, L, lt, tpp, i.view), i.view, tpp, material_at(i.view)), i.view);
         return float4(fogged(lit_by_fx(scorched(c, i.view), i.view), i.view), 1.0);
     }
     if (params.x < 0.5) {
@@ -725,6 +772,6 @@ float4 main(PSInput i) : SV_Target0
     c = variety(c, map_at(i.view), tpp);
     if (mark >= 0)
         c = burnt(c, sq, mark, tpp, i.view);
-    c = rained(watered(c, i.uv, layer, L, lt, tpp, i.view), i.view, tpp, material_at(i.view));
+    c = daylit(rained(watered(c, i.uv, layer, L, lt, tpp, i.view), i.view, tpp, material_at(i.view)), i.view);
     return float4(fogged(lit_by_fx(scorched(c, i.view), i.view), i.view), 1.0);
 }

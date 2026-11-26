@@ -18,7 +18,7 @@ VK(binding(4, 2)) SamplerState s1 : register(s1, space2);
 VK(binding(5, 2)) SamplerState s2 : register(s2, space2);
 VK(binding(6, 2)) Texture2D<float> shmap : register(t3, space2);           /* the sun's depth map (the shadows) */
 VK(binding(7, 2)) SamplerComparisonState shs : register(s3, space2);
-VK(binding(8, 2)) Texture2D<float2> slmap : register(t4, space2);           /* the hills' shadows (the sun seen, .y) */
+VK(binding(8, 2)) Texture2D<float4> slmap : register(t4, space2);           /* the hills' shadows (the sun seen, .y) */
 VK(binding(9, 2)) SamplerState slms : register(s4, space2);
 
 VK(binding(0, 3))

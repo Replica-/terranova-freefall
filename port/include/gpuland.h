@@ -159,6 +159,7 @@ void port_gl_blast_base(const uint8_t *base);
  * no shadows */
 void port_gl_sun(const float d[3], float k);
 extern int port_shadows;
+extern int port_daylight;              /* "Daylight" (screen_daylight=on) */
 extern int port_ground_variety;         /* "Ground variety" (screen_variety=on): the textures' repetition broken up */                /* the setting (screen_shadows=on; FREEFALL_SHADOWS=0 turns them off) */
 /* ... the sun's way on the map (gpufar.c: south, east, a unit; 0, 0 none), for the sprites' casters */
 extern float port_gl_sun_h[2];
