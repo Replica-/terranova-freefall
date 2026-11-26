@@ -167,6 +167,13 @@ extern float port_gl_sun_h[2];
  * the picture's alpha (NULL: none) */
 void port_gl_caster(const float q[4][3]);
 
+/* ... and the sun's light on the land, smooth (gpufar.c sun_lightmap): the whole map's dim x dim
+ * texels (east across, south down) of the sun's angle on the slope (0..255), the light row
+ * c0 + c1 x that (0..1) for the ground's light in place of its corners' stepped one, made again
+ * when gen changes; NULL: the corners' own light.  Each picture, after port_gl_view */
+void port_gl_sunlight(const uint8_t *map, int dim, float c0, float c1, unsigned gen);
+int port_gl_sunlight_on(void);          /* with "Shadows" (FREEFALL_SUNLIGHT=0 turns it off) */
+
 /* the viewer on the map (squares east, south), set before port_gl_view (gpufar.c) */
 extern float port_gl_vx, port_gl_vy;
 

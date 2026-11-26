@@ -47,6 +47,8 @@ VK(binding(12, 2)) Texture2DArray<float4> skytex : register(t6, space2);  /* the
 VK(binding(13, 2)) SamplerState skys : register(s6, space2);
 VK(binding(14, 2)) Texture2D<float> shmap : register(t7, space2);           /* the sun's depth map (the shadows) */
 VK(binding(15, 2)) SamplerComparisonState shs : register(s7, space2);
+VK(binding(16, 2)) Texture2D<float> slmap : register(t8, space2);           /* the sun's light on the land */
+VK(binding(17, 2)) SamplerState slms : register(s8, space2);
 
 VK(binding(0, 3))
 cbuffer Look : register(b0, space3) {
@@ -75,6 +77,9 @@ cbuffer Look : register(b0, space3) {
     float4 sglow_px;    /* ... the canvas's pixels a pixel here (x, y) */
     float4 sh0, sh1, sh2;   /* the shadows: view space to the sun's depth map (u, v, depth) */
     float4 shp;         /* ... on, the shade's strength (1 - its colour kept), a texel (u), the depth's bias */
+    float4 slp;         /* the sun's light on the land (gpufar.c sun_lightmap): on, the light row's fit c0, c1,
+                         * the map's texels across */
+    float4 slv;         /* ... the viewer on the map (south, east, squares) */
 };
 
 static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
@@ -401,6 +406,12 @@ float4 main(PSInput i) : SV_Target0
     int lt = (int)round(i.sel.y);
     /* the game's row is the light's whole part: half a row down makes the mix centred on it */
     float L = i.shade - 0.5;
+    if (slp.x > 0.5) {                  /* the sun's light, smooth: the light row from the slope at this point */
+        float3 pv = i.view - mz.xyz;
+        float2 se = float2(dot(inv0.xyz, pv), dot(inv2.xyz, pv)) + slv.xy;
+        float lam = slmap.SampleLevel(slms, float2(se.y, se.x) / 512.0, 0.0);
+        L = slp.y + slp.z * lam;
+    }
     /* texels per pixel (before any branch: the derivatives need every pixel of the quad) */
     float2 dx = ddx(i.uv), dy = ddy(i.uv);
     float tpp = sqrt(length(dx) * length(dy));      /* (a low angle stretches one way only) */

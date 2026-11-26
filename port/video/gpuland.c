@@ -74,6 +74,7 @@ static size_t sh_n;
 #define OTEX_MAX 192                    /* objects' textures in one picture */
 #define OTEX_DIM 256                    /* ... at most this wide and high (a bigger one stays the game's) */
 #define OPOOL (4 << 20)                 /* ... their texels a picture, at most */
+#define SLM_TEX (0x200 * 4)             /* the sun's light on the land: texels across (gpufar.c SLM_DIM) */
 #define FX_MAX 160                      /* effects pack pictures kept on the card (the last used) */
 #define FX_DIM 256                      /* ... at most this wide and high (a bigger one stays the game's) */
 #define FX_LEVELS 9                     /* ... with mipmaps (256 .. 1: a far tree does not shimmer) */
@@ -121,6 +122,10 @@ typedef struct {
     int base_layer[TEX_MAX];            /* ... and its layer (-1: none) */
     float view_x, view_y;               /* the viewer on the map (squares east, south: the burns' grain) */
     float sun[3], sun_k;                /* the shadows: toward the sun in view space, the shade's strength */
+    const uint8_t *slm;                 /* the sun's light on the land (port_gl_sunlight; NULL: none) */
+    int slm_dim;
+    float slm_c0, slm_c1;
+    unsigned slm_gen;
     int sun_on;                         /* ... (port_gl_sun; 0: none) */
     uint8_t (*lt)[LT_SIZE];
     unsigned long dropped;
@@ -252,6 +257,7 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
     c->nlights = 0;
     c->nscorch = 0;
     c->sun_on = 0;
+    c->slm = NULL;
     fx_used = 0;
     if (n > fxsh_n) {                   /* the effects' shadow */
         free(fxsh_buf);
@@ -319,6 +325,28 @@ void port_gl_view(const float m[9], const float mz[3], int fog, float start, flo
 }
 
 int port_shadows = 1;
+
+int port_gl_sunlight_on(void)
+{
+    static int env = -1;
+    if (env < 0) {
+        const char *e = SDL_getenv("FREEFALL_SUNLIGHT");
+        env = !e || *e != '0';
+    }
+    return env && port_shadows;
+}
+
+void port_gl_sunlight(const uint8_t *map, int dim, float c0, float c1, unsigned gen)
+{
+    Capture *c = cur;
+    if (!c)
+        return;
+    c->slm = map && dim == SLM_TEX ? map : NULL;
+    c->slm_dim = dim;
+    c->slm_c0 = c0;
+    c->slm_c1 = c1;
+    c->slm_gen = gen;
+}
 
 void port_gl_sun(const float d[3], float k)
 {
@@ -950,6 +978,8 @@ static SDL_GPUGraphicsPipeline *sh_pipe, *sho_pipe, *shf_pipe;  /* the shadows: 
 static SDL_GPUTexture *shmap;           /* ... the sun's depth map (SH_DIM square) */
 static SDL_GPUSampler *shcmp;           /* ... its comparing sampler */
 #define SH_DIM 4096
+static SDL_GPUTexture *slm_tex;         /* the sun's light on the land (port_gl_sunlight), SLM_TEX square */
+static unsigned slm_tex_gen;            /* ... the one it holds (0: none) */
 static SDL_GPUTexture *otex, *obj_tex;  /* ... their textures (256 x 256 slots), their layer */
 static SDL_GPUBuffer *obuf;
 static Uint32 obuf_size;
@@ -1025,6 +1055,8 @@ static void forget(void)
     pipe = wx_pipe = obj_pipe = fx_pipe = sfx_pipe = sh_pipe = sho_pipe = shf_pipe = NULL;
     shmap = NULL;
     shcmp = NULL;
+    slm_tex = NULL;
+    slm_tex_gen = 0;
     sbuf = NULL;
     sbuf_size = 0;
     port_gl_sfx_on = 0;
@@ -1085,6 +1117,8 @@ void port_gl_shutdown(void)
             SDL_ReleaseGPUTexture(dev, shmap);
         if (shcmp)
             SDL_ReleaseGPUSampler(dev, shcmp);
+        if (slm_tex)
+            SDL_ReleaseGPUTexture(dev, slm_tex);
         if (otex)
             SDL_ReleaseGPUTexture(dev, otex);
         if (obj_tex)
@@ -1200,7 +1234,7 @@ static int setup(SDL_Renderer *r)
     si.code = gpuland_dxil;
     si.code_size = gpuland_dxil_len;
     si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    si.num_samplers = 8;
+    si.num_samplers = 9;
     si.num_uniform_buffers = 1;
     fs = SDL_CreateGPUShader(dev, &si);
     if (!vs || !fs) {
@@ -1419,6 +1453,8 @@ static int setup(SDL_Renderer *r)
             SDL_ReleaseGPUShader(dev, ovs2);
         if (ofs2)
             SDL_ReleaseGPUShader(dev, ofs2);
+        slm_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                           SLM_TEX, SLM_TEX, 1, 1);
         shmap = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
                          SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, SH_DIM, SH_DIM, 1, 1);
         SDL_zero(csi);
@@ -2242,7 +2278,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
 {
     Capture *c = capture;
     Uint32 vbytes, tbytes, off, obytes, ooff, fxbytes, sbytes, skyoff, rfoff, rfbytes = 0, csoff, csbytes = 0, cboff,
-           cbbytes = 0, faroff, farbytes = 0, wsoff, wsbytes = 0, gdoff, gdbytes = 0;
+           cbbytes = 0, faroff, farbytes = 0, wsoff, wsbytes = 0, gdoff, gdbytes = 0, sloff, slbytes = 0;
     int far_on = 0;                     /* the far land kept on the card is drawn */
     float vu[112];
     int sky_new = 0;
@@ -2252,9 +2288,9 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     SDL_GPURenderPass *rp;
     SDL_GPUColorTargetInfo cti;
     SDL_GPUDepthStencilTargetInfo dti;
-    SDL_GPUTextureSamplerBinding sb[8];
+    SDL_GPUTextureSamplerBinding sb[9];
     SDL_GPUBufferBinding bb;
-    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16];
+    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8];
     float sh_rows[12], sh_recv[16];     /* the shadows: the sun's view, the receivers' and their values */
     int sh_on = 0;
     static uint8_t hd_up[HD_UP][PORT_HD_BYTES];     /* "Ground pack": the textures loaded for this picture */
@@ -2398,6 +2434,10 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         gdbytes = (Uint32)(c->grid_nx * c->grid_ny * 4);
         tbytes += gdbytes;
     }
+    if (c->slm && slm_tex && c->slm_gen != slm_tex_gen) {   /* the sun's light on the land, when new */
+        slbytes = (Uint32)SLM_TEX * SLM_TEX;
+        tbytes += slbytes;
+    }
     if (c->ws_on && c->ws && c->ws_gen != ws_tex_gen) {     /* the shallows' field when new */
         wsbytes = (Uint32)(PORT_WS_N + 1) * (PORT_WS_N + 1) * 2;
         tbytes += wsbytes;
@@ -2532,6 +2572,9 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     gdoff = wsoff + wsbytes;
     if (gdbytes)
         memcpy(m + gdoff, c->grid, gdbytes);
+    sloff = gdoff + gdbytes;
+    if (slbytes)
+        memcpy(m + sloff, c->slm, slbytes);
     if (farbytes) {                     /* (the mesh again under the lock: it may have gone since) */
         int k;
         SDL_LockMutex(far_lock);
@@ -2692,6 +2735,16 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         rf_r1 = c->refl_r1;
         memcpy(rf_sky, c->rsky, sizeof rf_sky);
     }
+    if (slbytes) {
+        SDL_GPUTextureTransferInfo src = { tbuf, sloff, SLM_TEX, SLM_TEX };
+        SDL_GPUTextureRegion dst;
+        SDL_zero(dst);
+        dst.texture = slm_tex;
+        dst.w = dst.h = SLM_TEX;
+        dst.d = 1;
+        SDL_UploadToGPUTexture(cp, &src, &dst, false);
+        slm_tex_gen = c->slm_gen;
+    }
     if (gdbytes) {
         SDL_GPUTextureTransferInfo src = { tbuf, gdoff, (Uint32)c->grid_nx, (Uint32)c->grid_ny };
         SDL_GPUTextureRegion dst;
@@ -2845,6 +2898,16 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
             look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + i] =
                 c->base_ptr[i] && c->base_layer[i] >= 0 ? -(float)(1 + c->base_layer[i] + 256 * (hd[i] + 1))
                                                         : (float)(hd[i] + 1);
+        if (c->slm && slm_tex && slm_tex_gen == c->slm_gen) {  /* the sun's light on the land: on, the rows'
+                                                                 * fit, the viewer on the map (south, east) */
+            float *q = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16;
+            q[0] = 1;
+            q[1] = c->slm_c0;
+            q[2] = c->slm_c1;
+            q[3] = (float)SLM_TEX;
+            q[4] = c->view_y;
+            q[5] = c->view_x;
+        }
         if (sh_on)                      /* the shadows: the receivers' view of the sun's map, its values */
             memcpy(look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4, sh_recv,
                    sizeof sh_recv);
@@ -2932,7 +2995,9 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         sb[6].sampler = trilin;
         sb[7].texture = shmap ? shmap : texels;
         sb[7].sampler = shcmp ? shcmp : point;
-        SDL_BindGPUFragmentSamplers(rp, 0, sb, 8);
+        sb[8].texture = slm_tex ? slm_tex : paltex;    /* the sun's light on the land */
+        sb[8].sampler = linclamp ? linclamp : point;
+        SDL_BindGPUFragmentSamplers(rp, 0, sb, 9);
         SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof vu);
         SDL_PushGPUFragmentUniformData(cmd, 0, look, sizeof look);
         if (c->nv)

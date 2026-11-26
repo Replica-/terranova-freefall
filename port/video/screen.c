@@ -810,7 +810,8 @@ const char *port_screen_help_v(int i, int v)
     case S_SHADOWS:
         if (!port_gl)
             return "Needs GPU rendering";
-        return v ? "The sun casts shadows: buildings, vehicles, soldiers, trees and hills" : "Off: no shadows";
+        return v ? "The sun casts shadows (buildings, vehicles, soldiers, trees, hills) and lights the land smoothly" :
+                   "Off: no shadows, the land's light in the game's steps";
     case S_INFRARED:
         return v ? "Real thermal camera vision" : "Classic: the game's infrared colours";
     case S_SCALE:

@@ -13,6 +13,7 @@
  * two steps) the game's pixel stays (gpuland_mix).
  * Left out for now: water (the game's), the textures' turn by the square's variant, the infrared. */
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "g5_a.h"
@@ -274,10 +275,79 @@ static int far_kept(void)
  * e above the horizon */
 float port_gl_sun_h[2];
 
+/* The sun's light on the land, smooth (gpuland.c, the ground's shader): the map's corners carry
+ * the game's own light, the sun's angle on the slope baked in 8 steps (map.c MAP_CELL_S; it follows
+ * the map's sun: fitted over the map, r 0.83 .. 0.96, its best direction within 5 degrees of the
+ * sun's).  Here the same from the heights, smooth: each corner's slope (the heights' differences to
+ * its neighbours, a square 24 of their units), blended across the squares, at SLM_K texels a square
+ * over the whole map, n . sun (0 facing away).  The game's light rows are fitted to it over the map
+ * (row = c0 + c1 * that, least squares against the corners' own), so the land keeps its light and
+ * contrast, without the steps.  Made again for another map, sun or heights */
+#define SLM_K 4
+#define SLM_DIM (0x200 * SLM_K)
+static uint8_t slm[SLM_DIM * SLM_DIM];
+static float slm_c0, slm_c1;
+static unsigned slm_gen;
+static unsigned long slm_key;
+
+static void sun_lightmap(const float L[3])
+{
+    static float nrm[0x201][0x201][3];  /* each corner's normal (east, up, south) */
+    unsigned long key = (unsigned long)(uintptr_t)game_map_35BFB4 * 2654435761u;
+    double sx = 0, sy = 0, sxx = 0, sxy = 0, nn = 0;
+    long x, y;
+    int k;
+    for (k = 0; k < 3; k++)
+        key = key * 31 + (unsigned long)(long)(L[k] * 4096);
+    for (y = 0; y <= 0x200; y += 7)
+        for (x = 0; x <= 0x200; x += 7)
+            key = key * 31 + *(ushort *)(far_cell(x, y) + 1);
+    if (key == slm_key && slm_gen)
+        return;
+    slm_key = key;
+    for (y = 0; y <= 0x200; y++)
+        for (x = 0; x <= 0x200; x++) {
+            float hx = (float)(((short)*(ushort *)(far_cell(x + 1, y) + 1) >> 4) -
+                               ((short)*(ushort *)(far_cell(x - 1, y) + 1) >> 4));
+            float hy = (float)(((short)*(ushort *)(far_cell(x, y + 1) + 1) >> 4) -
+                               ((short)*(ushort *)(far_cell(x, y - 1) + 1) >> 4));
+            float n0 = -hx / 48, n2 = -hy / 48, l = sqrtf(n0 * n0 + 1 + n2 * n2);
+            float lam;
+            nrm[y][x][0] = n0 / l;
+            nrm[y][x][1] = 1 / l;
+            nrm[y][x][2] = n2 / l;
+            lam = nrm[y][x][0] * L[0] + nrm[y][x][1] * L[1] + nrm[y][x][2] * L[2];
+            lam = lam > 0 ? lam : 0;
+            if (x < 0x200 && y < 0x200) {   /* (the fit: against the corner's own light row) */
+                float row = (float)(15 - ((*(ushort *)far_cell(x, y) >> 6) & 0xE));
+                sx += lam, sy += row, sxx += lam * lam, sxy += lam * row, nn++;
+            }
+        }
+    for (y = 0; y < SLM_DIM; y++)
+        for (x = 0; x < SLM_DIM; x++) {
+            float fx = (x + 0.5f) / SLM_K, fy = (y + 0.5f) / SLM_K, n[3], l, lam;
+            long cx = (long)fx, cy = (long)fy;
+            float ax = fx - cx, ay = fy - cy;
+            for (k = 0; k < 3; k++)
+                n[k] = (nrm[cy][cx][k] * (1 - ax) + nrm[cy][cx + 1][k] * ax) * (1 - ay) +
+                       (nrm[cy + 1][cx][k] * (1 - ax) + nrm[cy + 1][cx + 1][k] * ax) * ay;
+            l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            lam = l > 0 ? (n[0] * L[0] + n[1] * L[1] + n[2] * L[2]) / l : 0;
+            lam = lam > 0 ? lam : 0;
+            slm[y * SLM_DIM + x] = (uint8_t)(lam * 255 + 0.5f);
+        }
+    slm_c1 = nn * sxx - sx * sx > 1e-9 ? (float)((nn * sxy - sx * sy) / (nn * sxx - sx * sx)) : 0;
+    slm_c0 = (float)((sy - slm_c1 * sx) / (nn > 0 ? nn : 1));
+    if (++slm_gen == 0)
+        slm_gen = 1;
+    port_log("Sunlight: the land lit smooth by the sun, its light rows %.2f + %.2f x the sun's angle\n", slm_c0, slm_c1);
+}
+
 static void sun_view(const float *M)
 {
     const uchar *sun = game_map_35BFB4 ? *(const uchar **)(game_map_35BFB4 + 0x3A) : NULL;
     float inv[9], det, f[2], r[2], n, a, e, h[2], d[3], amb, diff;
+    port_gl_sunlight(NULL, 0, 0, 0, 0);
     if (!sun || grd_canvas->gc.fill_type) {
         port_gl_sun(NULL, 0);
         return;
@@ -327,6 +397,11 @@ static void sun_view(const float *M)
     h[1] = cosf(a) * f[1] + sinf(a) * r[1];
     port_gl_sun_h[0] = h[0];
     port_gl_sun_h[1] = h[1];
+    if (!fs.storm && port_gl_sunlight_on()) {   /* (in a storm the game's land is lit flat) */
+        float L[3] = { h[1] * cosf(e), sinf(e), h[0] * cosf(e) };    /* east, up, south */
+        sun_lightmap(L);
+        port_gl_sunlight(slm, SLM_DIM, slm_c0, slm_c1, slm_gen);
+    }
     {
         float ey = h[0] * cosf(e), up = 24.0f * sinf(e), ex = h[1] * cosf(e);
         d[0] = ey * M[0] + up * M[1] + ex * M[2];
