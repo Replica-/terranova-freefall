@@ -95,6 +95,8 @@ cbuffer Look : register(b0, space3) {
 };
 
 static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
+static float g_water = 0;               /* the water's share of the pixel (watered): the land's effects
+                                         * (Daylight, the rain, the glint) leave the water alone */
 static float g_sun = 1; /* the sun seen here (the hills' shadows, baked): the objects' shadows only where it is */
 
 float hash2(int2 i)
@@ -383,7 +385,8 @@ float3 watered(float3 ground, float2 uv, int layer, float L, int lt, float tpp, 
     float k = min(16.0 * asin(saturate(-dot(d, n))) / max(water_sky.w, 0.1), 11.0);
     float op = 0.25 + k * (3.0 / 64.0), filt = (1.0 - op) / 3.0;
     float3 c = refl * (1.0 - op - filt + tint * filt) + tint * op;
-    return lerp(ground, c, smoothstep(0.25, 0.75, share));
+    g_water = smoothstep(0.25, 0.75, share);
+    return lerp(ground, c, g_water);
 }
 
 /* A blast mark's copy (blasttm.c; gpuland.c tells which layer is one, and the clean texture
@@ -571,6 +574,9 @@ float3 glinted(float3 c, float3 view, float4 m, float wetk, float3 n)
 
 float3 rained(float3 c, float3 view, float tpp, float4 m)
 {
+    if (g_water >= 1.0)
+        return c;
+    float3 c0 = c;
     if (rain.x < 0.5)
         return glinted(c, view, m, 0.0, float3(0, 1, 0));
     float k = saturate(rain.y);
@@ -608,7 +614,7 @@ float3 rained(float3 c, float3 view, float tpp, float4 m)
     c = lerp(c, water, pud);
     c += sky * saturate(ring) * 0.3 * pud;
     c = glinted(c, view, m, saturate(k * (0.6 + 0.4 * pud)), float3(0, 1, 0));
-    return saturate(c);
+    return lerp(saturate(c), c0, g_water);
 }
 
 
@@ -620,7 +626,8 @@ float3 rained(float3 c, float3 view, float tpp, float4 m)
  *    little where the land around rises;
  *  - the distance's blue: the land fades toward the sky's blue with distance before the fog;
  *  - the grade: a little more contrast and colour. */
-static float g_lam = 1, g_occ = 1;      /* the sun's angle here (0..1), the sky seen (the bake's) */
+static float g_lam = 1, g_occ = 1;
+     /* the sun's angle here (0..1), the sky seen (the bake's) */
 
 float3 sky_tint()
 {
@@ -629,10 +636,11 @@ float3 sky_tint()
     return normalize(lerp(float3(0.78, 0.9, 1.25), f / l, 0.3)) * 1.732;
 }
 
-float3 daylit(float3 c, float3 view)
+float3 daylit(float3 c0, float3 view)
 {
     uint b = (uint)round(dayp.x);
-    if (b == 0u || sunm.w <= 0.0)
+    float3 c = c0;
+    if (b == 0u || sunm.w <= 0.0 || g_water >= 1.0)
         return c;
     if (b & 2u)
         c *= lerp(1.0, saturate(g_occ * 1.2), 0.7);
@@ -652,7 +660,7 @@ float3 daylit(float3 c, float3 view)
         c = lerp(float3(l, l, l), c, 1.18);
         c = (c - 0.42) * 1.1 + 0.42;
     }
-    return saturate(c);
+    return lerp(saturate(c), c0, g_water);
 }
 
 float4 main(PSInput i) : SV_Target0

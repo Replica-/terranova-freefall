@@ -3354,7 +3354,8 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
             float *q = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12 + 4 + 4;
             if (bits < 0) {
                 const char *e = SDL_getenv("FREEFALL_DAYLIGHT");
-                bits = e ? SDL_atoi(e) : 15;
+                bits = e ? SDL_atoi(e) : 11;   /* (not 4, the distance's blue: on the game's fog it
+                                                 * hazed the distance twice over, too much) */
             }
             if (bits) {
                 float w[3], n;          /* (south, up, east) */

@@ -353,7 +353,8 @@ Each view the card draws (the main view, slot 0, and the side screens 1 .. 3) ha
 `screen_daylight=on`, `port_daylight`; `FREEFALL_DAYLIGHT=bits` for testing (1 the sky's fill, 2 the valleys, 4 the distance's blue, 8 the grade). In the sun, not in the rain:
 - The sky's fill: in the shade (the hills' baked, or the slope's: the sun's angle under 0.45) the colour tinted by up to 14 % toward the sky's (the planet's haze pushed to blue), in the sun by 4 % warm.
 - The valleys: the sunlight map's third byte, the sky seen from each corner (8 directions, the land's highest rise within 1, 2, 4, 7 and 12 squares, its angle's share; 1 on a plain), times 1.2 and at 70 %.
-- The distance's blue: up to 20 % toward the haze half pushed to blue, 1 - e^(-d / 110 squares), before the fog.
+- The distance's blue (bit 4, off by default: on the game's fog it hazed the distance twice over; the owner found the fog too strong): up to 20 % toward the haze half pushed to blue, 1 - e^(-d / 110 squares), before the fog.
+- The card's water (its share from `watered`, `g_water`) is left out of Daylight, the rain on the land and the glint: they darkened and tinted the lakes as land (lakes lie in valleys).
 - The grade: colour 1.18 times, contrast 1.1 about 0.42.
 The first try's blue was far too strong (mission 4's valley grey-blue, mission 6's sand grey). New reference `build/baseline/gpu-v8`.
 
