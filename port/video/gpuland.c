@@ -88,8 +88,8 @@ typedef struct {
     int w, h, mirror, lit;
     float x0, y0, x1, y1, op, fit[6];
     int cast;                           /* the shadows: it casts one (a plant's, a rock's: port_gl_caster) */
-    float cq[4][3];                     /* ... from this quad (view space: bottom left, bottom right, top
-                                         * right, top left of its picture) */
+    float cw[7];                        /* ... standing there on the map (east, south, height, width,
+                                         * height, anchor across, down: squares) */
 } FxSprite;
 #define MIP_BYTES (4 * (64 * 64 + 32 * 32 + 16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1))
 #define SKY_MIPS 9                      /* the water's sky: the clouds in colour, 256 .. 1, */
@@ -122,6 +122,7 @@ typedef struct {
     int base_layer[TEX_MAX];            /* ... and its layer (-1: none) */
     float view_x, view_y;               /* the viewer on the map (squares east, south: the burns' grain) */
     float sun[3], sun_k;                /* the shadows: toward the sun in view space, the shade's strength */
+    float sun_h[2];                     /* ... its way on the map (south, east; a unit) */
     const uint8_t *slm;                 /* the sun's light on the land (port_gl_sunlight; NULL: none) */
     int slm_dim;
     float slm_c0, slm_c1;
@@ -362,6 +363,8 @@ void port_gl_sun(const float d[3], float k)
     if (c->sun_on) {
         memcpy(c->sun, d, sizeof c->sun);
         c->sun_k = k;
+        c->sun_h[0] = port_gl_sun_h[0];
+        c->sun_h[1] = port_gl_sun_h[1];
     }
 }
 
@@ -530,7 +533,7 @@ uint32_t *port_gl_refl(int W, int r0, int r1, const float rsky[3], uint8_t **not
 
 /* the shadows: the next sprite's caster (port_gl_caster; cast 0: none), and the sun seen where it
  * stands (port_gl_caster_seen; 1: in the sun) */
-static float caster_q[4][3];
+static float caster_q[8];
 static int caster_on;
 static float caster_seen = 1;
 
@@ -539,11 +542,122 @@ void port_gl_caster_seen(float seen)
     caster_seen = seen;
 }
 
-void port_gl_caster(const float q[4][3])
+void port_gl_caster(const float *at)
 {
-    caster_on = q != NULL;
-    if (q)
-        memcpy(caster_q, q, sizeof caster_q);
+    caster_on = at != NULL;
+    if (at)
+        memcpy(caster_q, at, sizeof caster_q);
+}
+
+/* The casters remembered (the game's thread): a plant or rock is drawn only while in view, so its
+ * shadow went as the player turned away from it (one beside or behind, its shadow in front).  Each
+ * caster drawn is kept by its picture and its place (they don't move), with a copy of its picture;
+ * at the end of each drawing the ones not drawn that are still within CC_NEAR squares cast too (a
+ * shadow-only entry: no rectangle on the canvas).  One that should have been drawn (well inside the
+ * view and within CC_SEEN squares) but wasn't is gone (burnt, destroyed): forgotten. */
+#define CC_MAX 8192                     /* casters kept (a power of two: an open table) */
+#define CC_PICS 128                     /* their pictures' copies */
+#define CC_NEAR 40.0f
+#define CC_SEEN 24.0f
+typedef struct {
+    float at[7];                        /* as port_gl_caster's; at[3] 0: a free slot */
+    int pic;                            /* its picture (cc_pic) */
+    unsigned drawn;                     /* the drawing it was last drawn in */
+    int mirror;
+} CcRec;
+static CcRec cc[CC_MAX];
+static struct {
+    const void *key;
+    int w, h;
+    uint8_t *rgba;
+} cc_pic[CC_PICS];
+static int cc_npic;
+static unsigned cc_frame = 1, cc_map;
+
+unsigned port_map_gen(void);            /* marks.c: the maps loaded (a new one: all forgotten) */
+
+static unsigned cc_hash(const void *key, const float *at)
+{
+    unsigned h = (unsigned)(uintptr_t)key * 2654435761u;
+    h ^= (unsigned)(long)(at[0] * 64) * 40503u;
+    h ^= (unsigned)(long)(at[1] * 64) * 2246822519u;
+    return h & (CC_MAX - 1);
+}
+
+static void cc_note(const void *key, const uint8_t *rgba, int w, int h, int mirror, const float *at)
+{
+    unsigned i = cc_hash(key, at), n;
+    int p;
+    if (cc_map != port_map_gen()) {     /* a new map: none of the old */
+        memset(cc, 0, sizeof cc);
+        cc_map = port_map_gen();
+    }
+    for (p = 0; p < cc_npic && cc_pic[p].key != key; p++)
+        ;
+    if (p == cc_npic) {
+        if (cc_npic == CC_PICS || !(cc_pic[p].rgba = malloc((size_t)w * h * 4)))
+            return;
+        memcpy(cc_pic[p].rgba, rgba, (size_t)w * h * 4);
+        cc_pic[p].key = key;
+        cc_pic[p].w = w;
+        cc_pic[p].h = h;
+        cc_npic++;
+    } else if (cc_pic[p].w != w || cc_pic[p].h != h)
+        return;
+    for (n = 0; n < CC_MAX; n++, i = (i + 1) & (CC_MAX - 1)) {
+        CcRec *r = &cc[i];
+        if (r->at[3] == 0 || (r->pic == p && fabsf(r->at[0] - at[0]) < 1e-3f && fabsf(r->at[1] - at[1]) < 1e-3f)) {
+            memcpy(r->at, at, sizeof r->at);
+            r->pic = p;
+            r->drawn = cc_frame;
+            r->mirror = mirror;
+            return;
+        }
+    }
+}
+
+/* the end of a drawing: the casters kept that weren't drawn, near enough, cast too */
+static void cc_cast(Capture *c)
+{
+    const float *m = c->m;
+    unsigned i;
+    if (!c->sun_on || cc_map != port_map_gen())
+        return;
+    for (i = 0; i < CC_MAX; i++) {
+        CcRec *r = &cc[i];
+        float ds, de, p[3], xr, yr;
+        FxSprite *f;
+        if (r->at[3] == 0 || r->drawn == cc_frame)
+            continue;
+        ds = r->at[1] - c->view_y;
+        de = r->at[0] - c->view_x;
+        if (ds * ds + de * de > CC_NEAR * CC_NEAR) {
+            r->at[3] = 0;               /* (far: forgotten; drawn again when near) */
+            continue;
+        }
+        p[0] = ds * m[0] + r->at[2] * 24 * m[1] + de * m[2] + c->mz[0];
+        p[1] = ds * m[3] + r->at[2] * 24 * m[4] + de * m[5] + c->mz[1];
+        p[2] = ds * m[6] + r->at[2] * 24 * m[7] + de * m[8] + c->mz[2];
+        if (p[2] > 1.0f && ds * ds + de * de < CC_SEEN * CC_SEEN) {
+            xr = p[0] / p[2];
+            yr = p[1] / p[2];
+            if (xr > -0.85f && xr < (float)c->W / c->hw - 1.15f && yr > -0.85f && yr < (float)c->H / c->hh - 1.15f) {
+                r->at[3] = 0;           /* in the middle of the view and not drawn: gone */
+                continue;
+            }
+        }
+        if (c->nfx == FXS_MAX)
+            break;
+        f = &c->fx[c->nfx++];           /* a shadow-only entry: no rectangle */
+        memset(f, 0, sizeof *f);
+        f->rgba = cc_pic[r->pic].rgba;
+        f->key = cc_pic[r->pic].key;
+        f->w = cc_pic[r->pic].w;
+        f->h = cc_pic[r->pic].h;
+        f->mirror = r->mirror;
+        f->cast = 1;
+        memcpy(f->cw, r->at, sizeof f->cw);
+    }
 }
 
 int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, float y0, float x1, float y1,
@@ -584,8 +698,11 @@ int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, flo
     f->op = op;
     f->lit = fit != NULL;
     f->cast = caster_on;
-    if (caster_on)
-        memcpy(f->cq, caster_q, sizeof f->cq);
+    if (caster_on) {
+        memcpy(f->cw, caster_q, sizeof f->cw);
+        if (caster_q[7] > 0.5f)         /* (one that never moves: remembered) */
+            cc_note(key, rgba, w, h, mirror, caster_q);
+    }
     caster_on = 0;
     if (fit)
         memcpy(f->fit, fit, sizeof f->fit);
@@ -861,6 +978,8 @@ void port_gl_end(void)
         for (; i < e; i++)
             rf[i] = rc[i] == cv[i] ? rf[i] : 0;
     }
+    cc_cast(c);                         /* the shadows: the casters remembered */
+    cc_frame++;
     c->serial = ++serial;
     port_gl_capturing = 0;
     cur = NULL;
@@ -2049,14 +2168,28 @@ static void fx_fill(const Capture *c, uint8_t *m)
         static const int q[6] = { 0, 1, 2, 0, 2, 3 };
         static const float qu[4] = { 0, 1, 1, 0 }, qv[4] = { 1, 1, 0, 0 };
         float us = (float)f->w / FX_DIM, vs = (float)f->h / FX_DIM;
+        float cq[4][3];
+        if (f->cast) {                  /* the picture stood upright at its place, side-on to the sun */
+            const float *m = c->m, *a = f->cw;
+            float ps = -c->sun_h[1], pe = c->sun_h[0];
+            int k2;
+            for (k2 = 0; k2 < 4; k2++) {
+                float across = (k2 == 0 || k2 == 3 ? -a[5] : 1 - a[5]) * a[3];
+                float up = (k2 < 2 ? -(1 - a[6]) : a[6]) * a[4];
+                float s_ = a[1] - c->view_y + ps * across, e_ = a[0] - c->view_x + pe * across, h_ = (a[2] + up) * 24;
+                cq[k2][0] = s_ * m[0] + h_ * m[1] + e_ * m[2] + c->mz[0];
+                cq[k2][1] = s_ * m[3] + h_ * m[4] + e_ * m[5] + c->mz[1];
+                cq[k2][2] = s_ * m[6] + h_ * m[7] + e_ * m[8] + c->mz[2];
+            }
+        }
         for (j = 0; j < 6; j++, v += 8) {
             int k = q[j];
             memset(v, 0, 8 * sizeof *v);
-            if (fx_slot[i] < 0 || !f->cast)
+            if (fx_slot[i] < 0 || !f->cast || !c->sun_on)
                 continue;
-            v[0] = f->cq[k][0];
-            v[1] = f->cq[k][1];
-            v[2] = f->cq[k][2];
+            v[0] = cq[k][0];
+            v[1] = cq[k][1];
+            v[2] = cq[k][2];
             v[4] = (f->mirror ? 1 - qu[k] : qu[k]) * us;
             v[5] = qv[k] * vs;
             v[6] = (float)fx_slot[i];

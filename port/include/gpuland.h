@@ -161,11 +161,13 @@ void port_gl_sun(const float d[3], float k);
 extern int port_shadows;                /* the setting (screen_shadows=on; FREEFALL_SHADOWS=0 turns them off) */
 /* ... the sun's way on the map (gpufar.c: south, east, a unit; 0, 0 none), for the sprites' casters */
 extern float port_gl_sun_h[2];
-/* ... the game's thread (drawobj.c), just before a plant's or rock's sprite is drawn: the quad
- * (view space: its picture's bottom left, bottom right, top right, top left) it casts its shadow
- * from, stood upright at its place, side-on to the sun; the card draws it into the sun's map with
- * the picture's alpha (NULL: none) */
-void port_gl_caster(const float q[4][3]);
+/* ... the game's thread (drawobj.c), just before a plant's or rock's sprite is drawn: where it
+ * stands on the map (east, south, its foot's height, squares), its picture's width and height
+ * (squares) and anchor (0..1 across, down), 1 when it never moves (a plant's or rock's); the card
+ * stands the picture upright there, side-on to the sun, and draws it into the sun's map with its
+ * alpha.  gpuland.c remembers one that never moves, so it keeps casting while out of view (a tree
+ * beside or behind the player); NULL: none */
+void port_gl_caster(const float *at);
 /* ... and the sun seen where it stands (port_gl_sun_seen), so a tree in a hill's shade is shaded too */
 void port_gl_caster_seen(float seen);
 /* the game's thread: the sun seen at (east, south) on the map, from the hills' shadows baked with the
