@@ -3155,7 +3155,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         cam[6] = cam[7] = 0;
     }
     memset(sh_recv, 0, sizeof sh_recv);
-    if (c->sun_on && sh_pipe && sho_pipe && shmap && shcmp && (vbytes || far_on) &&
+    if (c->sun_on && !c->view && sh_pipe && sho_pipe && shmap && shcmp && (vbytes || far_on) &&
         shadow_fit(c, sh_rows, sh_recv, sh_recv + 12)) {
         shadow_pass(cmd, c, sh_rows, far_on);
         sh_on = 1;
@@ -3411,6 +3411,12 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
                     w[53] = 1;
                 }
             }
+        }
+        if (c->view) {                  /* a side screen: kept simple, none of the main view's extras (the
+                                         * shadows, the sun's light, Daylight, the ground's variety and
+                                         * relief, the rain on the land, the materials) */
+            size_t b0 = 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4;
+            memset(look + b0, 0, sizeof look - b0 * sizeof *look);
         }
         SDL_BindGPUGraphicsPipeline(rp, pipe);
         bb.buffer = vbuf;
