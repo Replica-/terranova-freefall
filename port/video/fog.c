@@ -149,6 +149,16 @@ static long fog_colour(const FfCamera *c)
     return (game_442448 >> 24) - 1 == 1 ? 0x20 : 0xA2;     /* rndsky_2A7078 */
 }
 
+/* clear daylight: the map's sun above the horizon giving real light (night missions' about 0.14),
+ * no weather (game_35CADA 0xFF) */
+static int fog_daylight(void)
+{
+    const uchar *sun = game_map_35BFB4 ? *(const uchar **)(game_map_35BFB4 + 0x3A) : NULL;
+    if (!sun || game_35CADA != 0xFF)       /* (any weather: its own fog) */
+        return 0;
+    return (short)*(const ushort *)(sun + 2) > 0 && *(const fix *)(sun + 4) > 0x4000;
+}
+
 /* at the start of a sharp drawing (sharp3d.c), with the game's camera and its canvas's colour
  * table (the infrared) or NULL */
 void port_fog_begin(const void *cam, const void *clut)
@@ -160,6 +170,8 @@ void port_fog_begin(const void *cam, const void *clut)
     port_fog_obj = -1;
     port_fog_cols = 0;
     if (!port_fog || game_35CADC >= 0x10 || !cam)
+        return;
+    if (!clut && fog_daylight())        /* (none in clear daylight: the owner, mission 4's low hills white) */
         return;
     fade = fog_colour(cam);
     if (clut) {
