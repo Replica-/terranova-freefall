@@ -893,9 +893,9 @@ int port_sfx_sprite(void *anim, long slot, long ref, fix scale, fix x, fix y, fi
     if (kind < BK_ENERGY && port_fx_dead_inst(slot, anim))     /* a building: it burns on */
         ruin_start(b->x, b->y, b->size, b->seed ^ 0x2545F491u, b->t0);
     {
-        static int told;                /* (the first of each kind, in tnfree.log) */
-        if (!(told & 1 << kind)) {
-            told |= 1 << kind;
+        static unsigned char told[64];  /* (the first of each resource, in tnfree.log) */
+        if (id >= 1160 && id < 1224 && !told[id - 1160]) {
+            told[id - 1160] = 1;
             port_log("Special FX: an explosion (res %lu, %.2f squares wide, %.2f s into it)\n", id, b->size, into);
         }
     }
