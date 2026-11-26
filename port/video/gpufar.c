@@ -140,7 +140,8 @@ static void far_square(long gx, long gy, long s, long r)
  * cuts them at its edges, so nothing is tested here a picture.  A square with a blast's texture
  * (it comes and goes) is listed and drawn each picture as before. */
 #define FAR_BLASTS 4096
-#define FAR_SKIRT 48.0f                 /* the skirts' depth a square of the step (height units) */
+#define FAR_SKIRT 8.0f                  /* the skirts' depth a square of the step (height units; 48 hung
+                                         * walls over the water past every coast, mission 38) */
 typedef struct {
     struct {
         long cx, cy, band0, band_end, band[6][3], bv, storm, ntex;
@@ -252,7 +253,26 @@ static int far_kept(void)
                      * showing through as a bright line (Ivanhoe's hillside); under an edge is the
                      * land's inside, so the skirt shows only through such a crack */
                     for (j = 0; j < 4; j++) {
+                        static const int nb[4][2] = { { 0, -1 }, { 1, 0 }, { 0, 1 }, { -1, 0 } };
                         PortGlFarVert t0 = cv[j], t1 = cv[(j + 1) & 3], b0 = t0, b1 = t1;
+                        /* (not toward the game's water: no land there to crack against, and the wall
+                         * hung in the open along every coast, a stretched curtain down to the sea) */
+                        {               /* (the squares just outside the edge: its two ends and middle) */
+                            long ex0 = gx + cor[j][0] * s, ey0 = gy + cor[j][1] * s;
+                            long ex1 = gx + cor[(j + 1) & 3][0] * s, ey1 = gy + cor[(j + 1) & 3][1] * s;
+                            long ox = nb[j][0] < 0 ? -1 : 0, oy = nb[j][1] < 0 ? -1 : 0, q, wet = 0;
+                            for (q = 0; q <= 2 && !wet; q++) {
+                                long px = ex0 + (ex1 - ex0) * q / 2, py = ey0 + (ey1 - ey0) * q / 2;
+                                px += ox, py += oy;                 /* (the square on the outside) */
+                                if (q == 2 && nb[j][0] == 0)
+                                    px -= 1;                        /* (the last corner's square: its own) */
+                                if (q == 2 && nb[j][1] == 0)
+                                    py -= 1;
+                                wet = port_hz_water(far_cell(px, py));
+                            }
+                            if (wet)
+                                continue;
+                        }
                         b0.a[2] -= FAR_SKIRT * s;
                         b1.a[2] -= FAR_SKIRT * s;
                         o[n++] = t0;

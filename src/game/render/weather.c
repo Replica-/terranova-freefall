@@ -1306,7 +1306,7 @@ static void gl_catch(TrVert **pts, long n, const uchar *tex, int colour, const u
 extern int port_water_full;
 static int gl_plain(void)
 {
-    return port_gl_capturing && port_gl_ok && port_s3d_on && (port_water_full != 2 || port_gl_refl_ok) &&
+    return port_gl_capturing && !port_gl_cur_view() && port_gl_ok && port_s3d_on && (port_water_full != 2 || port_gl_refl_ok) &&
            !grd_canvas->gc.fill_type;
 }
 

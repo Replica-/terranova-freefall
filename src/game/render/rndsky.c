@@ -3868,7 +3868,7 @@ void port_water_full_pass(void)
         wo_any = 0;
     wr_refl = NULL;                     /* GPU rendering: the card adds its ground's detail */
     wr_gpu = 0;
-    if (port_gl_capturing && h > wf_r0 && w == row && w < 4096 && h <= 2048) {
+    if (port_gl_capturing && !port_gl_cur_view() && h > wf_r0 && w == row && w < 4096 && h <= 2048) {
         static PortGlSky sky;
         wr_refl = port_gl_refl((int)w, (int)(wf_r0 > 0 ? wf_r0 : 0), (int)h, wr_rsky, &wr_note);
         wr_rw = w;
@@ -3989,7 +3989,7 @@ static void fog_water_part(void *arg, int part, int thread)
         w = 4096;
     for (r = r0; r < r1; r++) {
         uchar *p = bits + r * row;
-        uint32_t *rp = wr_refl && port_gl_capturing && r >= wf_r0 ? wr_refl + r * wr_rw : NULL;
+        uint32_t *rp = wr_refl && port_gl_capturing && !port_gl_cur_view() && r >= wf_r0 ? wr_refl + r * wr_rw : NULL;
         uchar *rn = rp ? wr_note + r * wr_rw : NULL;
         const uchar *dd;
         long xs, xe, fa = -1, fb;
@@ -4279,7 +4279,7 @@ static void ws_part(void *arg, int part, int thread)
         w = 4096;
     for (r = r0; r < r1; r++) {
         uchar *p = bits + r * row;
-        uint32_t *rp = wr_refl && port_gl_capturing && r >= wf_r0 ? wr_refl + r * wr_rw : NULL;
+        uint32_t *rp = wr_refl && port_gl_capturing && !port_gl_cur_view() && r >= wf_r0 ? wr_refl + r * wr_rw : NULL;
         uchar *rn = rp ? wr_note + r * wr_rw : NULL;
         const uchar *bay = wf_bayer[r & 3];
         double X0, Y0, X1, Y1, eX, eY, px, fade, mx, my, dist;

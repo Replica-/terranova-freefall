@@ -291,5 +291,8 @@ struct SDL_GPURenderState *port_gl_state_view(struct SDL_Renderer *r, int view, 
 /* the game's thread, before port_gl_begin: the view (its screen's slot, 0 .. 3) the capture is */
 extern int port_gl_next_view;
 int port_gl_sides(void);                /* the side screens drawn by the card too */
+/* the view of the capture being made (0 the main view, or none; 1 .. 3 a side screen's: the game
+ * draws its own textured ground and whole water there, the card has no water for them) */
+int port_gl_cur_view(void);
 
 #endif
