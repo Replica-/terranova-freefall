@@ -2,6 +2,7 @@
 
 ## 1.0.0
 
+- **Ground mod** relief: a ground pack can have normal maps (`Normals/<key>.png`), and the HD Ground pack now has them for all 280 of its pictures. With Ground variety on, the ground's stones and ridges catch the sun on the side facing it.
 - **Ground variety** (GPU rendering, Detail page, on by default): the ground's textures repeat less. The land's colour drifts a little over tens of squares (lighter, darker, warmer, cooler); close by it has a fine grain; and a texture that looks the same turned (grass, sand, rock, not a road or a shore) shows each square's own turned and shifted copy in the square's middle, so the same texture square after square no longer makes a grid. The squares' edges stay as the game draws them. Only the picture changes.
 - **Shadows**: a tree's, bush's or rock's shadow stays when it leaves the view: they are remembered where they stand (they never move), so a tree beside or behind you keeps its shadow in front of you instead of it popping in and out as you turn. One that is gone (burnt, destroyed) is forgotten when its place comes into view.
 - **Shadows**: the hills' shadows are worked out once for each map (the sun and the land don't move): they stay where they are as you walk, instead of coming and going with the land in view, and hills out of view or behind you shade the land too. Trees, bushes, vehicles and soldiers standing in a hill's shade are shaded with it.
