@@ -695,7 +695,9 @@ float4 main(PSInput i) : SV_Target0
         float2 q = i.uv - base;
         float3 c = hd.SampleGrad(hds, float3(clamp(q, 0.125, 63.875) / 64.0, hl), dx / 64.0, dy / 64.0).rgb;
         float2 mcell = map_cell(i.view, q);
-        float ts = turn_share(q, mcell, layer);
+        float ts = 0.0;                 /* (no turned copy on the pack's pictures: their seams and panels
+                                         * can't be told from the game's texture, and a shift moved them
+                                         * into the square's middle) */
         float rl = rel.w > 0.0 ? relief(hdn.SampleGrad(hdns, float3(clamp(q, 0.125, 63.875) / 64.0, hl), dx / 64.0, dy / 64.0), 0) : 1.0;
         if (ts > 0.0) {                 /* (the square's turned copy in its middle) */
             int r = square_turn(mcell);

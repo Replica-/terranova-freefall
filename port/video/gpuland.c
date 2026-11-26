@@ -445,7 +445,33 @@ static int tex_uniform(const uint8_t *t, const uint32_t *pal)
             b[y >> 3][x >> 3][1] += ((c >> 8) & 255) / 64.0f;
             b[y >> 3][x >> 3][2] += (c & 255) / 64.0f;
         }
-    return turn_score(b, 0, 8) <= 36 && turn_score(b, 1, 7) <= 34;
+    if (turn_score(b, 0, 8) > 36 || turn_score(b, 1, 7) > 34)
+        return 0;
+    {   /* no straight lines (panels' seams, grooves): a row's or column's mean luminance away from its
+         * neighbours' two either side, against the texture's own spread (over 0.9: a pad's panels) */
+        float r[64], cl[64], m = 0, v = 0, worst = 0;
+        int i, k;
+        memset(r, 0, sizeof r);
+        memset(cl, 0, sizeof cl);
+        for (y = 0; y < 64; y++)
+            for (x = 0; x < 64; x++) {
+                uint32_t c = pal[t[y * 64 + x]];
+                float l = (((c >> 16) & 255) + ((c >> 8) & 255) + (c & 255)) / 3.0f;
+                r[y] += l / 64;
+                cl[x] += l / 64;
+                m += l / 4096;
+                v += l * l / 4096;
+            }
+        v = sqrtf(v - m * m > 0 ? v - m * m : 0);
+        for (k = 0; k < 2; k++) {
+            const float *a = k ? cl : r;
+            for (i = 0; i < 64; i++) {
+                float d = fabsf(a[i] - (a[(i + 2) & 63] + a[(i + 62) & 63]) / 2);
+                worst = d > worst ? d : worst;
+            }
+        }
+        return worst / (v + 4) <= 0.9f;
+    }
 }
 
 int port_gl_sunlight_on(void)
