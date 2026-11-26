@@ -326,6 +326,51 @@ void port_gl_view(const float m[9], const float mz[3], int fog, float start, flo
 }
 
 int port_shadows = 1;
+int port_ground_variety = 1;            /* "Ground variety" (screen_variety; FREEFALL_GROUND_VARIETY=bits
+                                         * 1 the colour's drift, 2 the grain, 4 the squares' turns) */
+
+/* a texture the ground's variety may turn in a square's middle: one that looks the same turned
+ * (grass, sand, rock, a pad's plain middle; not a shore, a transition, a road): its 8 x 8 texel
+ * blocks' mean colours against those of each of its 7 turns and mirrors, the mean distance (0..441)
+ * at most 36 over the whole and at most 34 over its middle (texels 8 .. 55, the part that turns;
+ * a pad's stripes along an edge stay out of it).  Sorted by eye on missions 4 and 9's 119 textures */
+static float turn_score(const float b[8][8][3], int lo, int hi)
+{
+    float worst = 0;
+    int k, x, y, j;
+    for (k = 1; k < 8; k++) {
+        float sum = 0;
+        int n = 0;
+        for (y = lo; y < hi; y++)
+            for (x = lo; x < hi; x++) {
+                int u = k & 4 ? 7 - x : x, v = y, t;     /* (mirrored, then turned k & 3 times) */
+                for (j = 0; j < (k & 3); j++)
+                    t = u, u = 7 - v, v = t;
+                {
+                    float d0 = b[y][x][0] - b[v][u][0], d1 = b[y][x][1] - b[v][u][1], d2 = b[y][x][2] - b[v][u][2];
+                    sum += sqrtf(d0 * d0 + d1 * d1 + d2 * d2);
+                    n++;
+                }
+            }
+        worst = sum / n > worst ? sum / n : worst;
+    }
+    return worst;
+}
+
+static int tex_uniform(const uint8_t *t, const uint32_t *pal)
+{
+    float b[8][8][3];
+    int x, y;
+    memset(b, 0, sizeof b);
+    for (y = 0; y < 64; y++)
+        for (x = 0; x < 64; x++) {
+            uint32_t c = pal[t[y * 64 + x]];
+            b[y >> 3][x >> 3][0] += ((c >> 16) & 255) / 64.0f;
+            b[y >> 3][x >> 3][1] += ((c >> 8) & 255) / 64.0f;
+            b[y >> 3][x >> 3][2] += (c & 255) / 64.0f;
+        }
+    return turn_score(b, 0, 8) <= 36 && turn_score(b, 1, 7) <= 34;
+}
 
 int port_gl_sunlight_on(void)
 {
@@ -2442,7 +2487,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     SDL_GPUDepthStencilTargetInfo dti;
     SDL_GPUTextureSamplerBinding sb[9];
     SDL_GPUBufferBinding bb;
-    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8];
+    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12];
     float sh_rows[12], sh_recv[16];     /* the shadows: the sun's view, the receivers' and their values */
     int sh_on = 0;
     static uint8_t hd_up[HD_UP][PORT_HD_BYTES];     /* "Ground pack": the textures loaded for this picture */
@@ -3057,8 +3102,41 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
             q[1] = c->slm_c0;
             q[2] = c->slm_c1;
             q[3] = (float)SLM_TEX;
-            q[4] = c->view_y;
-            q[5] = c->view_x;
+            q[4] = fmodf(c->view_y, 4096.0f);
+            q[5] = fmodf(c->view_x, 4096.0f);
+        }
+        {                               /* the viewer on the map (the sun's light, the ground's variety) */
+            float *q = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16;
+            q[4] = fmodf(c->view_y, 4096.0f);
+            q[5] = fmodf(c->view_x, 4096.0f);
+        }
+        {                               /* the ground's variety: the textures the same all over, its parts */
+            static int bits = -1;
+            float *q = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8;
+            if (bits < 0) {
+                const char *e = SDL_getenv("FREEFALL_GROUND_VARIETY");
+                bits = e ? SDL_atoi(e) : 7;
+            }
+            if (port_ground_variety && bits) {
+                uint32_t *u = (uint32_t *)q;
+                static uint32_t ukey[512];      /* (kept by the texture's texels and the palette) */
+                static uint8_t uval[512];
+                uint32_t pk = fnv(2166136261u, pal, 256 * sizeof *pal);
+                for (i = 0; i < c->ntex; i++) {
+                    uint32_t k = fnv(pk, c->tex[i], TEX_SIZE) | 1;
+                    int slot = (int)(k % 512);
+                    if (ukey[slot] != k) {
+                        ukey[slot] = k;
+                        uval[slot] = (uint8_t)tex_uniform(c->tex[i], pal);
+                    }
+                    if (uval[slot])
+                        u[i >> 5] |= 1u << (i & 31);
+                }
+                q[8] = 1;
+                q[9] = bits & 1 ? 1.0f : 0.0f;
+                q[10] = bits & 2 ? 1.0f : 0.0f;
+                q[11] = bits & 4 ? 1.0f : 0.0f;
+            }
         }
         if (sh_on)                      /* the shadows: the receivers' view of the sun's map, its values */
             memcpy(look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4, sh_recv,

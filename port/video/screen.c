@@ -169,6 +169,9 @@ void port_screen_load(void (*get)(const char *key, char *out, int size))
     get("screen_shadows", v, sizeof v);        /* "Shadows" (gpuland.c): on unless "off" */
     port_shadows = SDL_strcasecmp(v, "off") != 0;
     v[0] = 0;
+    get("screen_variety", v, sizeof v);        /* "Ground variety" (gpuland.c): on unless "off" */
+    port_ground_variety = SDL_strcasecmp(v, "off") != 0;
+    v[0] = 0;
     get("screen_map", v, sizeof v);             /* "smooth" and "soft": earlier test builds' */
     port_map_smooth = !SDL_strcasecmp(v, "on") || !SDL_strcasecmp(v, "smooth") || !SDL_strcasecmp(v, "soft");
     v[0] = 0;
@@ -244,6 +247,7 @@ void port_screen_save(FILE *f)
     fprintf(f, "screen_renderer=%s\n", port_gl ? "gpu" : "software");     /* (both on when not written) */
     fprintf(f, "screen_specialfx=%s\n", port_sfx_on ? "on" : "off");
     fprintf(f, "screen_shadows=%s\n", port_shadows ? "on" : "off");
+    fprintf(f, "screen_variety=%s\n", port_ground_variety ? "on" : "off");
     if (port_water_full)
         fprintf(f, "screen_water=%s\n", port_water_full == 2 ? "high" : "medium");
     if (port_water_ripples)
@@ -630,7 +634,7 @@ static const char *labels[S_COUNT] = {
     "Cockpit mod", "Dynamic helmet", "Arms mod", "Infrared", "Scaling", "Smooth videos", "Movie size",
     "Terrain distance", "Terrain smoothing", "Water reflection", "Water ripples", "Water effects",
     "Object distance", "Enemy distance", "Tree size", "Tree explosion", "GPU rendering", "Special FX", "Ground mod",
-    "Shadows",
+    "Shadows", "Ground variety",
     "Brightness", "Gamma", "Contrast", "Colour", "Scanlines", "Effect",
     "Switch all filters off",
 };
@@ -652,6 +656,7 @@ int port_screen_usable(int i)
     case S_SFX:
     case S_GROUNDPACK:
     case S_SHADOWS:
+    case S_VARIETY:
         return port_gl != 0;
     }
     return 1;
@@ -812,6 +817,11 @@ const char *port_screen_help_v(int i, int v)
             return "Needs GPU rendering";
         return v ? "The sun casts shadows (buildings, vehicles, soldiers, trees, hills) and lights the land smoothly" :
                    "Off: no shadows, the land's light in the game's steps";
+    case S_VARIETY:
+        if (!port_gl)
+            return "Needs GPU rendering";
+        return v ? "The ground's textures vary over the land, with a fine grain close by: less repetition" :
+                   "Off: the ground's textures as the game repeats them";
     case S_INFRARED:
         return v ? "Real thermal camera vision" : "Classic: the game's infrared colours";
     case S_SCALE:
@@ -939,6 +949,9 @@ void port_screen_value(int i, char *buf, size_t n)
     case S_SHADOWS:
         SDL_snprintf(buf, n, "%s", port_shadows ? "On" : "Off");
         break;
+    case S_VARIETY:
+        SDL_snprintf(buf, n, "%s", port_ground_variety ? "On" : "Off");
+        break;
     case S_INFRARED:
         SDL_snprintf(buf, n, "%s", port_ir_style ? "Sci-fi" : "Classic");
         break;
@@ -1063,6 +1076,9 @@ void port_screen_change(int i, int dir)
     case S_SHADOWS:
         port_shadows = !port_shadows;
         break;
+    case S_VARIETY:
+        port_ground_variety = !port_ground_variety;
+        break;
     case S_INFRARED:
         port_ir_style = !port_ir_style;
         break;
@@ -1126,6 +1142,7 @@ int port_screen_get(int i)
     case S_GPULAND: return port_gl != 0;
     case S_SFX: return port_sfx_on != 0;
     case S_SHADOWS: return port_shadows != 0;
+    case S_VARIETY: return port_ground_variety != 0;
     case S_INFRARED: return port_ir_style != 0;
     case S_SCALE: return scale_mode;
     case S_VIDEOS: return port_smooth_videos != 0;

@@ -81,6 +81,8 @@ cbuffer Look : register(b0, space3) {
     float4 slp;         /* the sun's light on the land (gpufar.c sun_lightmap): on, the light row's fit c0, c1,
                          * the map's texels across */
     float4 slv;         /* ... the viewer on the map (south, east, squares) */
+    uint4 uni[2];       /* the ground's variety: each texture's content the same all over (bit l) */
+    float4 var;         /* ... on, the colour's drift, the grain close by, the squares' turns (0..1) */
 };
 
 static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
@@ -403,6 +405,104 @@ float3 burnt(float3 c, float2 q, int mark, float tpp, float3 view)
     return lerp(c, c * float3(0.8, 0.6, 0.42), ring * 0.6);
 }
 
+
+/* ------------------------------------------------------------ the ground's variety ("Ground
+ * variety", gpuland.c): the same texture on square after square showed as a repeating pattern.
+ *  - var.y: the colour drifts over the land, slowly (noise tens of squares across): a little
+ *    lighter or darker, warmer or cooler, about the same on average.
+ *  - var.z: a fine grain close by (a sixteenth of a square and finer), gone with distance.
+ *  - var.w: a texture whose content is the same all over (uni, gpuland.c: grass, sand, rock; not
+ *    a road, a shore, a pad) shows each square's own turn or mirror of it in the square's middle,
+ *    here and there, the edges as the game's so they meet their neighbours.
+ * All on the land's place on the map (the view's inverse), so it stays put as the viewer moves. */
+float2 map_at(float3 view)
+{
+    float3 p = view - mz.xyz;
+    return float2(dot(inv0.xyz, p), dot(inv2.xyz, p)) + slv.xy;    /* (south, east), squares */
+}
+
+float3 variety(float3 c, float2 w, float tpp)
+{
+    if (var.x < 0.5)
+        return c;
+    if (var.y > 0.0) {
+        float a = vnoise(w / 37.0) * 0.6 + vnoise(w / 11.0 + 41.0) * 0.4 - 0.5;    /* light */
+        float b = vnoise(w / 53.0 + 97.0) - 0.5;                                   /* warm / cool */
+        c *= 1.0 + a * 0.22 * var.y;
+        c *= 1.0 + float3(0.07, 0.0, -0.07) * b * var.y;
+    }
+    if (var.z > 0.0) {
+        float near = 1.0 - smoothstep(0.25, 1.0, tpp);     /* (texels a pixel: close by only) */
+        if (near > 0.0) {
+            float g = vnoise(w * 16.0) * 0.6 + vnoise(w * 41.0 + 7.0) * 0.4 - 0.5;
+            c *= 1.0 + g * 0.16 * var.z * near;
+        }
+    }
+    return saturate(c);
+}
+
+/* the square's turned copy: q (0..64, in its square) turned k x 90 degrees and mirrored if m,
+ * about the middle; and how much of it shows (0 at the edges and where the noise says none) */
+float2 rot_uv(float2 q, int r)
+{
+    float2 d = q - 32.0;
+    if (r & 4)
+        d.x = -d.x;
+    if (r & 1)
+        d = float2(-d.y, d.x);
+    if (r & 2)
+        d = -d;
+    return d + 32.0;
+}
+
+float2 rot_d(float2 g, int r)          /* (a gradient turned the same way) */
+{
+    if (r & 4)
+        g.x = -g.x;
+    if (r & 1)
+        g = float2(-g.y, g.x);
+    if (r & 2)
+        g = -g;
+    return g;
+}
+
+bool is_uniform(int layer)
+{
+    return ((uni[layer >> 7][(layer >> 5) & 3] >> (uint)(layer & 31)) & 1u) != 0;
+}
+
+/* the share of the turned copy at q in its square (cell: the square on the map) */
+float turn_share(float2 q, float2 cell, int layer)
+{
+    if (var.x < 0.5 || var.w <= 0.0 || !is_uniform(layer))
+        return 0.0;
+    float2 e = min(q, 64.0 - q);
+    float mid = smoothstep(3.0, 11.0, min(e.x, e.y));
+    float n = smoothstep(0.15, 0.45, vnoise((cell * 64.0 + q) / 64.0 * 0.55 + 17.0));
+    return mid * n * var.w;
+}
+
+/* the square on the map (the far land's quads repeat a texture over several squares, their texels
+ * from 0 on each: the square from them alone was the same on every quad); taken at the point's
+ * middle of its square (q: the point in it, texels), so it doesn't change near an edge */
+float2 map_cell(float3 view, float2 q)
+{
+    float2 w = map_at(view);            /* (south, east); q: x east, y south */
+    return floor(float2(w.y, w.x) - (q - 32.0) / 64.0);    /* (the square's middle, then its corner) */
+}
+
+int square_turn(float2 cell)
+{
+    return 1 + (int)(hash2(int2(cell) + int2(311, 977)) * 6.999);   /* (1 .. 7: never the same) */
+}
+
+/* ... and shifted: a texture that turns tiles with itself (the game lays it side by side), so a
+ * shift round it leaves no seam; a feature in its middle (a turn keeps it there) moves too */
+float2 square_shift(float2 cell)
+{
+    return floor(float2(hash2(int2(cell) + int2(57, 1301)), hash2(int2(cell) + int2(733, 89))) * 48.0) + 8.0;
+}
+
 float4 main(PSInput i) : SV_Target0
 {
     g_px = i.pos.xy * sglow_px.xy;
@@ -440,6 +540,14 @@ float4 main(PSInput i) : SV_Target0
         float2 base = floor(i.uv / 64.0) * 64.0;
         float2 q = i.uv - base;
         float3 c = hd.SampleGrad(hds, float3(clamp(q, 0.125, 63.875) / 64.0, hl), dx / 64.0, dy / 64.0).rgb;
+        float2 mcell = map_cell(i.view, q);
+        float ts = turn_share(q, mcell, layer);
+        if (ts > 0.0) {                 /* (the square's turned copy in its middle) */
+            int r = square_turn(mcell);
+            float3 t = hd.SampleGrad(hds, float3((rot_uv(q, r) + square_shift(mcell)) / 64.0, hl), rot_d(dx, r) / 64.0,
+                                     rot_d(dy, r) / 64.0).rgb;
+            c = lerp(c, t, ts);
+        }
         /* near the square's edge the pack's colours at large scale put back to the game's
          * texture's (whose edges meet their neighbours'), its detail kept: no seam between squares */
         float2 e = min(q, 64.0 - q);
@@ -452,6 +560,7 @@ float4 main(PSInput i) : SV_Target0
             float3 og_low = colours.SampleLevel(trilinear, float3(clamp(q, ho, 64.0 - ho) / 64.0, layer), lo).rgb;
             c = saturate(c + (og_low - hd_low) * near_edge);
         }
+        c = variety(c, map_at(i.view), tpp);
         if (mark >= 0)
             c = burnt(c, sq, mark, tpp, i.view);
         c = watered(lit_fit(c, L, lt), i.uv, layer, L, lt, tpp, i.view);
@@ -480,6 +589,28 @@ float4 main(PSInput i) : SV_Target0
     if (far_k > 0.0)
         farc = lit_fit(colours.SampleGrad(trilinear, float3(i.uv / 64.0, layer), dx / 64.0, dy / 64.0).rgb, L, lt);
     float3 c = lerp(nearc, farc, far_k);
+    {                                   /* the square's turned copy in its middle (crisp or filtered as above) */
+        float2 cell = floor(i.uv / 64.0), mcell = map_cell(i.view, sq);
+        float ts = turn_share(sq, mcell, layer);
+        if (ts > 0.0) {
+            int r = square_turn(mcell);
+            float2 rq = rot_uv(sq, r) + square_shift(mcell), ruv = cell * 64.0 + rq;
+            float3 tn = 0, tf = 0;
+            if (far_k < 1.0) {
+                float2 p = ruv - 0.5;
+                int2 t = int2(floor(p));
+                float2 f = saturate((p - floor(p) - 0.5) / max(abs(rot_d(dx, r)) + abs(rot_d(dy, r)), 1e-4) + 0.5);
+                tn = lerp(lerp(lit_colour(colour_at(t, layer), L, lt), lit_colour(colour_at(t + int2(1, 0), layer), L, lt), f.x),
+                          lerp(lit_colour(colour_at(t + int2(0, 1), layer), L, lt), lit_colour(colour_at(t + int2(1, 1), layer), L, lt),
+                               f.x), f.y);
+            }
+            if (far_k > 0.0)
+                tf = lit_fit(colours.SampleGrad(trilinear, float3(ruv / 64.0, layer), rot_d(dx, r) / 64.0, rot_d(dy, r) / 64.0).rgb,
+                             L, lt);
+            c = lerp(c, lerp(tn, tf, far_k), ts);
+        }
+    }
+    c = variety(c, map_at(i.view), tpp);
     if (mark >= 0)
         c = burnt(c, sq, mark, tpp, i.view);
     c = watered(c, i.uv, layer, L, lt, tpp, i.view);
