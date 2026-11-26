@@ -1145,6 +1145,47 @@ void port_gl_end(void)
 
 float port_gl_vx, port_gl_vy;           /* gpufar.c: the viewer on the map, before port_gl_view */
 
+/* the land rounded: an edge's pieces by its own length on the picture (the same from either
+ * triangle: no cracks), its points between them on the straight line through its rounded points;
+ * q (x, y, z) the point at t of e0 .. e1 */
+static int edge_n(const Capture *c, const PortGlVert *e0, const PortGlVert *e1)
+{
+    /* (by its length on the map, a piece a half square: an edge along the same line as two shorter
+     * ones, where a coarse square meets two fine ones, then has their points too, no T cracks) */
+    float p0[3] = { e0->x, e0->y, e0->z }, p1[3] = { e1->x, e1->y, e1->z }, a0, b0, a1, b1, l;
+    int n;
+    (void)c;
+    if (!port_gl_map_at(p0, &a0, &b0) || !port_gl_map_at(p1, &a1, &b1))
+        return 1;
+    l = fabsf(a1 - a0) > fabsf(b1 - b0) ? fabsf(a1 - a0) : fabsf(b1 - b0);
+    n = (int)(l * 2 + 0.5f);
+    return n < 1 ? 1 : n > 8 ? 8 : n;
+}
+
+static void edge_point(const Capture *c, const PortGlVert *e0, const PortGlVert *e1, float t, float *q)
+{
+    int n = edge_n(c, e0, e1), sg, k;
+    float r[2][3], t0;
+    if (e1->x < e0->x || (e1->x == e0->x && (e1->y < e0->y || (e1->y == e0->y && e1->z < e0->z)))) {
+                                        /* (the same order from either side: by the points, not the copies) */
+        const PortGlVert *x = e0;
+        e0 = e1, e1 = x, t = 1 - t;
+    }
+    sg = (int)(t * n);
+    sg = sg >= n ? n - 1 : sg;
+    for (k = 0; k < 2; k++) {
+        float tt = (float)(sg + k) / n;
+        r[k][0] = e0->x + (e1->x - e0->x) * tt;
+        r[k][1] = e0->y + (e1->y - e0->y) * tt;
+        r[k][2] = e0->z + (e1->z - e0->z) * tt;
+        if (sg + k > 0 && sg + k < n)
+            port_gl_round(r[k]);
+    }
+    t0 = (t - (float)sg / n) * n;
+    for (k = 0; k < 3; k++)
+        q[k] = r[0][k] + (r[1][k] - r[0][k]) * t0;
+}
+
 /* port_gl_blast_base: the planet texture under the next polygon's blast mark copy (NULL: none) */
 static const uint8_t *next_base;
 
@@ -1236,6 +1277,121 @@ void port_gl_poly(const PortGlVert *v, int n, const uint8_t *tex, int colour, co
     }
     for (k = 1; k + 1 < n; k++) {       /* a fan from the first point */
         const PortGlVert *p[3] = { &v[0], &v[k], &v[k + 1] };
+        int sub = 1, a, b, i;
+        /* the land rounded (gpufar.c port_gl_round): a ground triangle split into sub x sub, more the
+         * bigger it is on the picture (a piece 24 pixels or so), its new points on the smooth surface */
+        if (tex && !c->view && port_gl_round_k() > 0) {
+            /* (only where it shows: a triangle over 32 pixels across on the picture; the skirts hide
+             * where a split one meets one left whole) */
+            float most = 0;
+            for (i = 0; i < 3; i++) {
+                const PortGlVert *q0 = p[i], *q1 = p[(i + 1) % 3];
+                float z0 = q0->z > 0.05f ? q0->z : 0.05f, z1 = q1->z > 0.05f ? q1->z : 0.05f;
+                float dx = c->hw * (q0->x / z0 - q1->x / z1), dy = c->hh * (q0->y / z0 - q1->y / z1);
+                float l = dx * dx + dy * dy;
+                most = l > most ? l : most;
+            }
+            if (most > 32.0f * 32.0f)
+                for (i = 0; i < 3; i++) {
+                    int ne = edge_n(c, p[i], p[(i + 1) % 3]);
+                    sub = ne > sub ? ne : sub;
+                }
+        }
+        if (sub > 1) {                  /* (the grid's points, then its triangles) */
+            float g[45][6];
+            int idx[9][9], ng = 0;
+            if (c->nv + (size_t)sub * sub * 3 > c->cap) {
+                size_t cap = c->cap * 2;
+                GpuVert *nvp;
+                while (cap < c->nv + (size_t)sub * sub * 3)
+                    cap *= 2;
+                if (!(nvp = realloc(c->v, cap * sizeof *nvp)))
+                    return;
+                c->v = nvp;
+                c->cap = cap;
+            }
+            for (a = 0; a <= sub; a++)
+                for (b = 0; a + b <= sub; b++) {
+                    float wb = (float)a / sub, wc = (float)b / sub, wa = 1 - wb - wc;
+                    float *q = g[ng];
+                    q[0] = wa * p[0]->x + wb * p[1]->x + wc * p[2]->x;
+                    q[1] = wa * p[0]->y + wb * p[1]->y + wc * p[2]->y;
+                    q[2] = wa * p[0]->z + wb * p[1]->z + wc * p[2]->z;
+                    q[3] = wa * p[0]->shade + wb * p[1]->shade + wc * p[2]->shade;
+                    q[4] = wa * p[0]->u + wb * p[1]->u + wc * p[2]->u;
+                    q[5] = wa * p[0]->v + wb * p[1]->v + wc * p[2]->v;
+                    if (a == 0 && b == 0) {
+                    } else if (a == sub || b == sub) {
+                    } else if (a == 0 || b == 0 || a + b == sub) {  /* on an edge: as the edge's own */
+                        const PortGlVert *e0 = b == 0 ? p[0] : a == 0 ? p[0] : p[1];
+                        const PortGlVert *e1 = b == 0 ? p[1] : a == 0 ? p[2] : p[2];
+                        float t = b == 0 ? (float)a / sub : (float)b / sub;
+                        edge_point(c, e0, e1, t, q);
+                    } else
+                        port_gl_round(q);
+                    idx[a][b] = ng++;
+                }
+            {   /* a skirt under each edge (8 height units, a third of a square): where the game's own
+                 * pieces meet unevenly (a T between a coarse square and two fine ones, a clipped edge)
+                 * the rounded land showed the sky through a hairline */
+                float dn[3];
+                int ed, kq;
+                port_gl_down(8.0f, dn);
+                if (c->nv + (size_t)3 * sub * 6 + (size_t)sub * sub * 3 > c->cap) {
+                    size_t cap = c->cap * 2;
+                    GpuVert *nvp;
+                    while (cap < c->nv + (size_t)3 * sub * 6 + (size_t)sub * sub * 3)
+                        cap *= 2;
+                    if (!(nvp = realloc(c->v, cap * sizeof *nvp)))
+                        return;
+                    c->v = nvp;
+                    c->cap = cap;
+                }
+                for (ed = 0; ed < 3; ed++)
+                    for (kq = 0; kq < sub; kq++) {
+                        int i0, i1, t2;
+                        if (ed == 0)
+                            i0 = idx[kq][0], i1 = idx[kq + 1][0];
+                        else if (ed == 1)
+                            i0 = idx[sub - kq][kq], i1 = idx[sub - kq - 1][kq + 1];
+                        else
+                            i0 = idx[0][sub - kq], i1 = idx[0][sub - kq - 1];
+                        {
+                            const float *u0 = g[i0], *u1 = g[i1];
+                            const float *pts[6] = { u0, u1, u1, u0, u1, u0 };
+                            const int low[6] = { 0, 0, 1, 0, 1, 1 };
+                            for (t2 = 0; t2 < 6; t2++) {
+                                GpuVert *o = &c->v[c->nv++];
+                                const float *q = pts[t2];
+                                o->a[0] = q[0] + (low[t2] ? dn[0] : 0);
+                                o->a[1] = q[1] + (low[t2] ? dn[1] : 0);
+                                o->a[2] = q[2] + (low[t2] ? dn[2] : 0);
+                                o->a[3] = q[3], o->b[0] = q[4], o->b[1] = q[5], o->b[2] = layer, o->b[3] = lt;
+                            }
+                        }
+                    }
+            }
+            for (a = 0; a < sub; a++)
+                for (b = 0; a + b < sub; b++) {
+                    int tri[2][3] = { { idx[a][b], idx[a + 1][b], idx[a][b + 1] }, { idx[a + 1][b], idx[a + 1][b + 1], idx[a][b + 1] } };
+                    int nt = a + b + 1 < sub ? 2 : 1, t;
+                    for (t = 0; t < nt; t++)
+                        for (j = 0; j < 3; j++) {
+                            const float *q = g[tri[t][j]];
+                            GpuVert *o = &c->v[c->nv++];
+                            o->a[0] = q[0], o->a[1] = q[1], o->a[2] = q[2], o->a[3] = q[3];
+                            o->b[0] = q[4], o->b[1] = q[5], o->b[2] = layer, o->b[3] = lt;
+                        }
+                }
+            continue;
+        }
+        if (c->nv + 3 > c->cap) {
+            GpuVert *nvp = realloc(c->v, c->cap * 2 * sizeof *nvp);
+            if (!nvp)
+                return;
+            c->v = nvp;
+            c->cap *= 2;
+        }
         for (j = 0; j < 3; j++) {
             GpuVert *o = &c->v[c->nv++];
             o->a[0] = p[j]->x;
