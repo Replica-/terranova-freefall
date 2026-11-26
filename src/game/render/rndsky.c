@@ -524,7 +524,69 @@ void rndsky_2A6BD0(long on)
 }
 
 #ifndef TN_WATCOM_ABI
-void port_more_stars(void);             /* star.c: the sharp view's more stars */
+/* The sharp view's night sky: more stars than the game's 256 (the owner), from a fixed generator of
+ * our own (the game's rand() left alone), most faint: projected here as the game projects a point
+ * (the view's matrix, a direction at the distance of the sky; drawobj.c proj_x), each a pixel of
+ * the game's view (a kx x ky block) in the star ramp's colours where the sky is still empty.
+ * (Not through the 3D library's star routine a second time: its state with the arrays swapped in
+ * hung the graphics card now and then, mission 19.)  FREEFALL_STARS=0 for testing */
+#define PORT_STARS 2400
+void port_s3d_block(long c, long x, long y, int only0);
+extern long std_color_base, std_color_range;
+
+static void port_more_stars(void)
+{
+    static float dir[PORT_STARS][3];    /* (south, up, east) unit */
+    static uchar col[PORT_STARS];
+    static int made = -1;
+    const fix *m = ff_view.m;
+    float M[9], hw = (float)ff_cam.half_w, hh = (float)ff_cam.half_h;
+    long i;
+    if (made < 0) {
+        const char *e = getenv("FREEFALL_STARS");
+        unsigned long r = 0x2545F491u;
+        made = e && *e == '0' ? 0 : 1;
+        for (i = 0; made && i < PORT_STARS; i++) {
+            float x, y, z, d, u;
+            do {
+                r = r * 1664525u + 1013904223u;
+                x = ((r >> 8) & 0xFFFF) / 32768.0f - 1;
+                r = r * 1664525u + 1013904223u;
+                y = ((r >> 8) & 0xFFFF) / 32768.0f - 1;
+                r = r * 1664525u + 1013904223u;
+                z = ((r >> 8) & 0xFFFF) / 32768.0f - 1;
+                d = x * x + y * y + z * z;
+            } while (d < 0.01f || d > 1);
+            d = sqrtf(d);
+            dir[i][0] = x / d, dir[i][1] = y / d, dir[i][2] = z / d;
+            r = r * 1664525u + 1013904223u;
+            u = ((r >> 8) & 0xFFFF) / 65536.0f;
+            col[i] = (uchar)(1 - u * u * u > 0.999f ? 15 : (int)(16 * (1 - u * u * u)));   /* (0 bright .. 15 faint) */
+        }
+    }
+    if (!made || std_color_range <= 0)
+        return;
+    for (i = 0; i < 9; i++)
+        M[i] = m[i] / 65536.0f;
+    for (i = 0; i < PORT_STARS; i++) {
+        float s_ = dir[i][0], u = dir[i][1], e_ = dir[i][2], x, y, z;
+        if (u <= 0)
+            continue;                   /* (below the horizon: the land's) */
+        x = s_ * M[0] + u * 24 * M[1] + e_ * M[2];
+        y = s_ * M[3] + u * 24 * M[4] + e_ * M[5];
+        z = s_ * M[6] + u * 24 * M[7] + e_ * M[8];
+        if (z <= 1e-3f)
+            continue;
+        {
+            float sx = hw * (x / z + 1), sy = hh * (y / z + 1);
+            long gx, gy, c = std_color_base + col[i] * std_color_range / 16;
+            if (sx < 0 || sy < 0 || sx >= 2 * hw || sy >= 2 * hh)
+                continue;
+            gx = (long)(sx / port_s3d_kx), gy = (long)(sy / port_s3d_ky);   /* (a pixel of the game's view) */
+            port_s3d_block(c, gx * port_s3d_kx + port_s3d_kx / 2, gy * port_s3d_ky + port_s3d_ky / 2, 1);
+        }
+    }
+}
 #endif
 
 /* 0x2A6BE0: sky colour or stars, then the sun and the sky objects in front of the view */
