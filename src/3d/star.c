@@ -18,6 +18,10 @@
  * are dropped by star_transform.  Stars land only on pixels that are still 0 (empty sky).
  */
 #include "3d_a.h"
+#ifndef TN_WATCOM_ABI
+#include <math.h>
+#include <stdlib.h>
+#endif
 
 #ifndef TN_WATCOM_ABI
 /* port/video/sharp3d.c: while the sharp 3D view is drawn, a pixel of the game's view is a kx x ky
@@ -209,6 +213,57 @@ void g3_star_render(void)
     std_min_z = 0x7FFFFFFF;
     std_max_z = 0;
 }
+
+#ifndef TN_WATCOM_ABI
+/* The sharp view's night sky: more stars than the game's 256 (the owner), drawn after them the same
+ * way (only on the sky's empty pixels), from a fixed generator of our own (the game's rand() is
+ * left alone): PORT_STARS unit vectors, most faint, a few bright (the colours run base (bright) ..
+ * base + range - 1 (faint)).  FREEFALL_STARS=0 leaves the game's alone (testing) */
+#define PORT_STARS 2400
+void port_more_stars(void)
+{
+    static g3s_star vec[PORT_STARS];
+    static uchar col[PORT_STARS];
+    static int made = -1;
+    long n0 = std_num, i;
+    g3s_star *v0 = std_vec;
+    uchar *c0 = std_col;
+    if (made < 0) {
+        const char *e = getenv("FREEFALL_STARS");
+        unsigned long r = 0x2545F491u;
+        made = e && *e == '0' ? 0 : 1;
+        for (i = 0; made && i < PORT_STARS; i++) {
+            double x, y, z, d, u;
+            do {
+                r = r * 1664525u + 1013904223u;
+                x = ((r >> 8) & 0xFFFF) / 32768.0 - 1;
+                r = r * 1664525u + 1013904223u;
+                y = ((r >> 8) & 0xFFFF) / 32768.0 - 1;
+                r = r * 1664525u + 1013904223u;
+                z = ((r >> 8) & 0xFFFF) / 32768.0 - 1;
+                d = x * x + y * y + z * z;
+            } while (d < 0.01 || d > 1);
+            d = sqrt(d);
+            vec[i].x = (short)(x / d * 32767);
+            vec[i].y = (short)(y / d * 32767);
+            vec[i].z = (short)(z / d * 32767);
+            r = r * 1664525u + 1013904223u;
+            u = ((r >> 8) & 0xFFFF) / 65536.0;
+            col[i] = (uchar)(std_color_base + (long)((std_color_range - 1) * (1 - u * u * u)));   /* (mostly faint) */
+        }
+    }
+    if (!made || !std_color_range)
+        return;
+    std_num = PORT_STARS;
+    std_vec = vec;
+    std_col = col;
+    star_reset_bounds();
+    g3_star_render();
+    std_num = n0;
+    std_vec = v0;
+    std_col = c0;
+}
+#endif
 
 /* Makes std_num random unit vectors (rejecting ones too near the origin) with random
  * colours color .. color + range - 1, and builds the shade table for colours 0xD0..0xDF.

@@ -523,6 +523,10 @@ void rndsky_2A6BD0(long on)
     sky_force = on == 0;
 }
 
+#ifndef TN_WATCOM_ABI
+void port_more_stars(void);             /* star.c: the sharp view's more stars */
+#endif
+
 /* 0x2A6BE0: sky colour or stars, then the sun and the sky objects in front of the view */
 void rndsky_2A6BE0(void)
 {
@@ -568,6 +572,10 @@ void rndsky_2A6BE0(void)
         rndsky_2A82D0(0);
         star_reset_bounds();
         g3_star_render();
+#ifndef TN_WATCOM_ABI
+        if (port_s3d_on)                /* the sharp view: more of them (star.c) */
+            port_more_stars();
+#endif
     } else if (!sky_cur->cloud || sky_force)
         rndsky_2A82D0(sky_cur->color);
     if (sky_cur->sun) {
