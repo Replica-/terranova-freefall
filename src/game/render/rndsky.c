@@ -644,6 +644,9 @@ static long sky_fade;
 static long sky_rows_n;                /* the rows rndsky_2A7078 made */
 static uchar sky_tc_used[256];         /* True colour: the texel values of the cloud texture */
 static const uchar *sky_tc_tex;
+static ulong sky_tc_sum;                /* ... a hash of its texels (a new sky loaded where an old one
+                                         * was freed has the old one's address: by it alone, the
+                                         * clouds were made from the old texels) */
 static const uchar sky_bayer[4][4] = { {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5} };
 
 static void sky_span_dither(uchar *dst, long row, long x, long len)
@@ -704,7 +707,7 @@ static void sky_tc_prep(void)
 {
     static const float g[7] = { 0.0044f, 0.054f, 0.242f, 0.399f, 0.242f, 0.054f, 0.0044f };  /* sigma 1 */
     long cnt[256], t, k, i, x, y, c;
-    ulong key = (ulong)sky_tex * 0x9E3779B1u ^ (ulong)sky_fade;
+    ulong key = sky_tc_sum * 0x9E3779B1u ^ (ulong)sky_fade;
     for (t = 0; t < 256; t++)
         if (sky_tc_used[t])
             key = key * 31 + port_tc_pal[t];
@@ -1075,7 +1078,12 @@ void rndsky_2A7078(long n)
     rasm_2B27DA(sky_tex);
 #ifndef TN_WATCOM_ABI
     if (port_tc_on) {                   /* "True colour": the texels it has, its soft colours */
-        if (sky_tex != sky_tc_tex) {
+        ulong sum = 2166136261u;
+        const ulong *w = (const ulong *)sky_tex;
+        for (i = 0; i < 0x10000 / 4; i++)   /* (its texels' hash: 16K words, a few microseconds) */
+            sum = (sum ^ w[i]) * 16777619u;
+        if (sky_tex != sky_tc_tex || sum != sky_tc_sum) {
+            sky_tc_sum = sum;
             memset(sky_tc_used, 0, sizeof sky_tc_used);
             for (i = 0; i < 0x10000; i++)
                 sky_tc_used[sky_tex[i]] = 1;
