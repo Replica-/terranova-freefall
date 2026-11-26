@@ -18,11 +18,16 @@ VK(binding(4, 2)) SamplerState s1 : register(s1, space2);
 VK(binding(5, 2)) SamplerState s2 : register(s2, space2);
 VK(binding(6, 2)) Texture2D<float> shmap : register(t3, space2);           /* the sun's depth map (the shadows) */
 VK(binding(7, 2)) SamplerComparisonState shs : register(s3, space2);
+VK(binding(8, 2)) Texture2D<float2> slmap : register(t4, space2);           /* the hills' shadows (the sun seen, .y) */
+VK(binding(9, 2)) SamplerState slms : register(s4, space2);
 
 VK(binding(0, 3))
 cbuffer Shade : register(b0, space3) {
     float4 sh0, sh1, sh2;   /* view space to the sun's depth map (u, v, depth) */
     float4 shp;         /* on, the shade's strength, a texel (u), the depth's bias */
+    float4 inv0, inv2;  /* the view's inverse: view space to (south, height, east) rows 0 and 2 */
+    float4 mz;          /* ... its offset */
+    float4 slp;         /* the sun's light on the land: on, the viewer east, -, the viewer south */
 };
 
 struct PSInput {
@@ -74,5 +79,15 @@ float4 main(PSInput i) : SV_Target0
     int c = (int)round(otex.Load(int4(t, (int)round(i.sel.x), 0)) * 255.0);
     if (i.tex.z > 0.5 && c == 0)
         discard;
-    return float4(lit_colour(c, i.shade - 0.5, (int)round(i.sel.y)) * sun_lit(i.view), 1.0);
+    /* the hills' shadows (baked, the sun's light on the land) where the object stands, then the
+     * objects' and trees' (the sun's map) only where the sun is seen */
+    float seen = 1.0;
+    if (slp.x > 0.5) {
+        float3 p = i.view - mz.xyz;
+        float2 se = float2(dot(inv0.xyz, p) + slp.w, dot(inv2.xyz, p) + slp.y);
+        seen = slmap.SampleLevel(slms, float2(se.y, se.x) / 512.0, 0.0).y;
+    }
+    float k = shp.x > 0.5 ? shp.y : 0.0;
+    return float4(lit_colour(c, i.shade - 0.5, (int)round(i.sel.y)) * (1.0 - k * (1.0 - seen)) *
+                  lerp(1.0, sun_lit(i.view), seen), 1.0);
 }

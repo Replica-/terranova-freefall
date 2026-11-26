@@ -789,6 +789,7 @@ void drawobj_29BE78(GameEntity *e, uchar *bm, fix scale, long shade)
             q[k][2] = (s_ * m[6] + h_ * m[7] + e_ * m[8] + ff_view.mz[2]) / 65536.0f;
         }
         port_gl_caster(q);
+        port_gl_caster_seen(port_gl_sun_seen(e->x / 65536.0f, e->y / 65536.0f));
     }
     /* "Effects pack" (port/mods/effects.c): its picture see-through by its alpha (a translucent frame's
      * as the game's, without the light table) */

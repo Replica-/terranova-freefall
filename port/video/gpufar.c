@@ -14,6 +14,7 @@
  * Left out for now: water (the game's), the textures' turn by the square's variant, the infrared. */
 #include <math.h>
 #include <stdint.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include "g5_a.h"
@@ -275,72 +276,172 @@ static int far_kept(void)
  * e above the horizon */
 float port_gl_sun_h[2];
 
-/* The sun's light on the land, smooth (gpuland.c, the ground's shader): the map's corners carry
- * the game's own light, the sun's angle on the slope baked in 8 steps (map.c MAP_CELL_S; it follows
- * the map's sun: fitted over the map, r 0.83 .. 0.96, its best direction within 5 degrees of the
- * sun's).  Here the same from the heights, smooth: each corner's slope (the heights' differences to
- * its neighbours, a square 24 of their units), blended across the squares, at SLM_K texels a square
- * over the whole map, n . sun (0 facing away).  The game's light rows are fitted to it over the map
- * (row = c0 + c1 * that, least squares against the corners' own), so the land keeps its light and
- * contrast, without the steps.  Made again for another map, sun or heights */
+/* The sun's light on the land, smooth, and the hills' shadows on it (gpuland.c, the ground's and
+ * the objects' shaders), made once a map: the sun and the land don't move.
+ *  - The light: the map's corners carry the game's own light, the sun's angle on the slope baked in
+ *    8 steps (map.c MAP_CELL_S; it follows the map's sun: fitted over the map, r 0.83 .. 0.96, its
+ *    best direction within 5 degrees of the sun's).  Here the same from the heights, smooth: each
+ *    corner's slope (the heights' differences to its neighbours, a square 24 of their units),
+ *    n . sun (0 facing away), blended across the squares.  The game's light rows are fitted to it
+ *    over the map (row = c0 + c1 * that, least squares against the corners' own), so the land keeps
+ *    its light and contrast, without the steps.
+ *  - The hills' shadows: from each corner a ray toward the sun over the heights (half a square a
+ *    step, the land between corners by its two triangles' plane as map.c's height, until the ray is
+ *    above the map's highest point or off the map); where the land rises above it the corner is in
+ *    the shade.  Blended across the squares, so the shadows' edges are soft over about a square.
+ *    The land then casts nothing into the per-picture shadow map: its shadows there changed as the
+ *    viewer walked (the near squares are the ones in view, the far land is coarser and made again
+ *    a square at a time), so they came and went.
+ * Two bytes a texel, SLM_K a square over the whole map: the light's angle, the sun seen (0..255).
+ * The ground's light row is the angle's (fitted, below); the hills' shade then takes the same share
+ * of the colour as the objects' shadows do (through the game's light rows it was hardly seen with a
+ * low sun: the lit flat land's row is close to the shade's then)
+ * Made again for a new map (port_map_gen) or another sun */
 #define SLM_K 4
 #define SLM_DIM (0x200 * SLM_K)
-static uint8_t slm[SLM_DIM * SLM_DIM];
+static uint8_t slm[SLM_DIM * SLM_DIM * 2];
 static float slm_c0, slm_c1;
 static unsigned slm_gen;
 static unsigned long slm_key;
+unsigned port_map_gen(void);            /* marks.c: the maps loaded */
+
+static float hraw(long x, long y)       /* a corner's height, squares */
+{
+    return (float)((short)*(ushort *)(far_cell(x, y) + 1) >> 4) / 24.0f;
+}
+
+/* the land's height at (x east, y south) in squares, between the corners as map.c map_2949C4 */
+static float land_at(float x, float y, float (*hc)[0x201])
+{
+    long xi = (long)floorf(x), yi = (long)floorf(y);
+    float fx = x - xi, fy = y - yi, h00, h10, h01, h11;
+    if (xi < 0 || yi < 0 || xi >= 0x200 || yi >= 0x200)
+        return -1e9f;
+    h00 = hc[yi][xi], h01 = hc[yi][xi + 1], h10 = hc[yi + 1][xi], h11 = hc[yi + 1][xi + 1];
+    if ((xi + yi) % 2 == 0) {           /* (h01: east, h10: south, as map.c names them) */
+        if (fx > fy)
+            h10 = h11 + h00 - h01;
+        else
+            h01 = h11 + h00 - h10;
+    } else if (fx + fy >= 1)
+        h00 = h10 + h01 - h11;
+    return h00 + fx * (h01 - h00) + fy * (h10 - h00);
+}
 
 static void sun_lightmap(const float L[3])
 {
-    static float nrm[0x201][0x201][3];  /* each corner's normal (east, up, south) */
-    unsigned long key = (unsigned long)(uintptr_t)game_map_35BFB4 * 2654435761u;
+    static float lamc[0x201][0x201];    /* each corner's n . sun */
+    static float hc[0x201][0x201];      /* ... its height (squares) */
+    static uint8_t vis[0x201][0x201];   /* ... the sun seen from it (0 / 255) */
+    static float bmax[0x40][0x40];      /* the highest corner of each 8 x 8 squares (and its edges) */
+    unsigned long key = port_map_gen() * 2654435761u;
     double sx = 0, sy = 0, sxx = 0, sxy = 0, nn = 0;
-    long x, y;
+    float hmax = -1e9f, hl, tanE, de, ds;
+    long x, y, nshade = 0;
     int k;
+    clock_t t0 = clock();
     for (k = 0; k < 3; k++)
         key = key * 31 + (unsigned long)(long)(L[k] * 4096);
-    for (y = 0; y <= 0x200; y += 7)
-        for (x = 0; x <= 0x200; x += 7)
-            key = key * 31 + *(ushort *)(far_cell(x, y) + 1);
     if (key == slm_key && slm_gen)
         return;
     slm_key = key;
     for (y = 0; y <= 0x200; y++)
         for (x = 0; x <= 0x200; x++) {
-            float hx = (float)(((short)*(ushort *)(far_cell(x + 1, y) + 1) >> 4) -
-                               ((short)*(ushort *)(far_cell(x - 1, y) + 1) >> 4));
-            float hy = (float)(((short)*(ushort *)(far_cell(x, y + 1) + 1) >> 4) -
-                               ((short)*(ushort *)(far_cell(x, y - 1) + 1) >> 4));
-            float n0 = -hx / 48, n2 = -hy / 48, l = sqrtf(n0 * n0 + 1 + n2 * n2);
-            float lam;
-            nrm[y][x][0] = n0 / l;
-            nrm[y][x][1] = 1 / l;
-            nrm[y][x][2] = n2 / l;
-            lam = nrm[y][x][0] * L[0] + nrm[y][x][1] * L[1] + nrm[y][x][2] * L[2];
+            hc[y][x] = hraw(x, y);
+            hmax = hc[y][x] > hmax ? hc[y][x] : hmax;
+        }
+    for (y = 0; y <= 0x200; y++)
+        for (x = 0; x <= 0x200; x++) {
+            float n0 = -(hraw(x + 1, y) - hraw(x - 1, y)) / 2, n2 = -(hraw(x, y + 1) - hraw(x, y - 1)) / 2;
+            float l = sqrtf(n0 * n0 + 1 + n2 * n2), lam;
+            lam = (n0 * L[0] + L[1] + n2 * L[2]) / l;
             lam = lam > 0 ? lam : 0;
+            lamc[y][x] = lam;
             if (x < 0x200 && y < 0x200) {   /* (the fit: against the corner's own light row) */
                 float row = (float)(15 - ((*(ushort *)far_cell(x, y) >> 6) & 0xE));
                 sx += lam, sy += row, sxx += lam * lam, sxy += lam * row, nn++;
             }
         }
+    for (y = 0; y < 0x40; y++)
+        for (x = 0; x < 0x40; x++) {
+            long i, j;
+            float m = -1e9f;
+            for (j = y * 8; j <= y * 8 + 8; j++)
+                for (i = x * 8; i <= x * 8 + 8; i++)
+                    m = hc[j][i] > m ? hc[j][i] : m;
+            bmax[y][x] = m;
+        }
+    /* the hills' shadows: a ray toward the sun from each corner (across an 8 x 8 block at once while
+     * the ray is above its highest corner) */
+    hl = sqrtf(L[0] * L[0] + L[2] * L[2]);
+    tanE = hl > 1e-4f ? L[1] / hl : 1e4f;
+    de = hl > 1e-4f ? L[0] / hl : 0;
+    ds = hl > 1e-4f ? L[2] / hl : 0;
+    for (y = 0; y <= 0x200; y++)
+        for (x = 0; x <= 0x200; x++) {
+            float h0 = hc[y][x] + 0.02f, t;
+            int lit = 1;
+            if (hl > 1e-4f)
+                for (t = 0.5f; ; ) {
+                    float rh = h0 + t * tanE, gh, px = x + de * t, py = y + ds * t;
+                    long bx, by;
+                    if (rh > hmax)
+                        break;
+                    if (px < 0 || py < 0 || px >= 0x200 || py >= 0x200)
+                        break;          /* (off the map) */
+                    bx = (long)px >> 3, by = (long)py >> 3;
+                    if (rh > bmax[by][bx]) {    /* above the whole block: on to its far edge */
+                        float tx = de > 1e-6f ? ((bx + 1) * 8 - px) / de : de < -1e-6f ? (bx * 8 - px) / de : 1e9f;
+                        float ty = ds > 1e-6f ? ((by + 1) * 8 - py) / ds : ds < -1e-6f ? (by * 8 - py) / ds : 1e9f;
+                        float tb = tx < ty ? tx : ty;
+                        t += (tb > 0 ? tb : 0) + 0.01f;
+                        continue;
+                    }
+                    gh = land_at(px, py, hc);
+                    if (gh > rh) {
+                        lit = 0;
+                        break;
+                    }
+                    t += 0.5f;
+                }
+            vis[y][x] = lit ? 255 : 0;
+            nshade += !lit;
+        }
     for (y = 0; y < SLM_DIM; y++)
         for (x = 0; x < SLM_DIM; x++) {
-            float fx = (x + 0.5f) / SLM_K, fy = (y + 0.5f) / SLM_K, n[3], l, lam;
+            float fx = (x + 0.5f) / SLM_K, fy = (y + 0.5f) / SLM_K, lam, v;
             long cx = (long)fx, cy = (long)fy;
             float ax = fx - cx, ay = fy - cy;
-            for (k = 0; k < 3; k++)
-                n[k] = (nrm[cy][cx][k] * (1 - ax) + nrm[cy][cx + 1][k] * ax) * (1 - ay) +
-                       (nrm[cy + 1][cx][k] * (1 - ax) + nrm[cy + 1][cx + 1][k] * ax) * ay;
-            l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-            lam = l > 0 ? (n[0] * L[0] + n[1] * L[1] + n[2] * L[2]) / l : 0;
-            lam = lam > 0 ? lam : 0;
-            slm[y * SLM_DIM + x] = (uint8_t)(lam * 255 + 0.5f);
+            lam = (lamc[cy][cx] * (1 - ax) + lamc[cy][cx + 1] * ax) * (1 - ay) +
+                  (lamc[cy + 1][cx] * (1 - ax) + lamc[cy + 1][cx + 1] * ax) * ay;
+            v = (vis[cy][cx] * (1 - ax) + vis[cy][cx + 1] * ax) * (1 - ay) +
+                (vis[cy + 1][cx] * (1 - ax) + vis[cy + 1][cx + 1] * ax) * ay;
+            slm[(y * SLM_DIM + x) * 2] = (uint8_t)(lam * 255 + 0.5f);
+            slm[(y * SLM_DIM + x) * 2 + 1] = (uint8_t)(v + 0.5f);
         }
     slm_c1 = nn * sxx - sx * sx > 1e-9 ? (float)((nn * sxy - sx * sy) / (nn * sxx - sx * sx)) : 0;
     slm_c0 = (float)((sy - slm_c1 * sx) / (nn > 0 ? nn : 1));
     if (++slm_gen == 0)
         slm_gen = 1;
-    port_log("Sunlight: the land lit smooth by the sun, its light rows %.2f + %.2f x the sun's angle\n", slm_c0, slm_c1);
+    port_log("Sunlight: the land lit smooth by the sun, its light rows %.2f + %.2f x the sun's angle; %.1f%% of it "
+             "in the hills' shade; made in %.0f ms\n", slm_c0, slm_c1, 100.0 * nshade / (0x201 * 0x201),
+             (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC);
+}
+
+/* the sun seen at (east, south), the baked hills' shadows bilinear (1: none baked, or in the sun) */
+static int slm_live;                    /* the map is the one handed to the card this picture */
+
+float port_gl_sun_seen(float east, float south)
+{
+    float fx = east * SLM_K - 0.5f, fy = south * SLM_K - 0.5f, ax, ay;
+    long x, y;
+    if (!slm_live || fx < 0 || fy < 0 || fx >= SLM_DIM - 1 || fy >= SLM_DIM - 1)
+        return 1;
+    x = (long)fx, y = (long)fy;
+    ax = fx - x, ay = fy - y;
+    return ((slm[(y * SLM_DIM + x) * 2 + 1] * (1 - ax) + slm[(y * SLM_DIM + x + 1) * 2 + 1] * ax) * (1 - ay) +
+            (slm[((y + 1) * SLM_DIM + x) * 2 + 1] * (1 - ax) + slm[((y + 1) * SLM_DIM + x + 1) * 2 + 1] * ax) * ay) /
+           255.0f;
 }
 
 static void sun_view(const float *M)
@@ -348,6 +449,7 @@ static void sun_view(const float *M)
     const uchar *sun = game_map_35BFB4 ? *(const uchar **)(game_map_35BFB4 + 0x3A) : NULL;
     float inv[9], det, f[2], r[2], n, a, e, h[2], d[3], amb, diff;
     port_gl_sunlight(NULL, 0, 0, 0, 0);
+    slm_live = 0;
     if (!sun || grd_canvas->gc.fill_type) {
         port_gl_sun(NULL, 0);
         return;
@@ -401,6 +503,7 @@ static void sun_view(const float *M)
         float L[3] = { h[1] * cosf(e), sinf(e), h[0] * cosf(e) };    /* east, up, south */
         sun_lightmap(L);
         port_gl_sunlight(slm, SLM_DIM, slm_c0, slm_c1, slm_gen);
+        slm_live = 1;
     }
     {
         float ey = h[0] * cosf(e), up = 24.0f * sinf(e), ex = h[1] * cosf(e);

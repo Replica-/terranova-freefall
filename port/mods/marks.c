@@ -41,6 +41,12 @@ void port_marks_map(void)
     map_gen++;
 }
 
+/* the maps loaded so far (gpufar.c: the sun's light on the land, made again for a new one) */
+unsigned port_map_gen(void)
+{
+    return map_gen;
+}
+
 /* blast_2AC6D0's pick i: the pixel at of its frame w x h */
 void port_marks_pick(int i, long at, int w, int h)
 {

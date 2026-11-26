@@ -47,7 +47,8 @@ VK(binding(12, 2)) Texture2DArray<float4> skytex : register(t6, space2);  /* the
 VK(binding(13, 2)) SamplerState skys : register(s6, space2);
 VK(binding(14, 2)) Texture2D<float> shmap : register(t7, space2);           /* the sun's depth map (the shadows) */
 VK(binding(15, 2)) SamplerComparisonState shs : register(s7, space2);
-VK(binding(16, 2)) Texture2D<float> slmap : register(t8, space2);           /* the sun's light on the land */
+VK(binding(16, 2)) Texture2D<float2> slmap : register(t8, space2);          /* the sun's light on the land: its angle,
+                                                                          * the sun seen (the hills' shadows) */
 VK(binding(17, 2)) SamplerState slms : register(s8, space2);
 
 VK(binding(0, 3))
@@ -83,6 +84,7 @@ cbuffer Look : register(b0, space3) {
 };
 
 static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
+static float g_sun = 1; /* the sun seen here (the hills' shadows, baked): the objects' shadows only where it is */
 
 float hash2(int2 i)
 {
@@ -154,7 +156,9 @@ float sun_lit(float3 v)
 float3 lit_by_fx(float3 c, float3 view)
 {
     float3 l = 0;
-    c *= sun_lit(view);
+    /* the hills' shade (baked) as the objects' and trees' (the sun's map, only where the sun is
+     * seen): the same share of the colour taken (shp.y) */
+    c *= (1.0 - (shp.x > 0.5 ? shp.y : 0.0) * (1.0 - g_sun)) * lerp(1.0, sun_lit(view), g_sun);
     for (int k = 0; k < 8; k++) {
         if (lpos[k].w <= 0.0)
             break;
@@ -409,8 +413,9 @@ float4 main(PSInput i) : SV_Target0
     if (slp.x > 0.5) {                  /* the sun's light, smooth: the light row from the slope at this point */
         float3 pv = i.view - mz.xyz;
         float2 se = float2(dot(inv0.xyz, pv), dot(inv2.xyz, pv)) + slv.xy;
-        float lam = slmap.SampleLevel(slms, float2(se.y, se.x) / 512.0, 0.0);
-        L = slp.y + slp.z * lam;
+        float2 sl = slmap.SampleLevel(slms, float2(se.y, se.x) / 512.0, 0.0);
+        g_sun = sl.y;
+        L = slp.y + slp.z * sl.x;
     }
     /* texels per pixel (before any branch: the derivatives need every pixel of the quad) */
     float2 dx = ddx(i.uv), dy = ddy(i.uv);

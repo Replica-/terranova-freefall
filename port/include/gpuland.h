@@ -166,11 +166,17 @@ extern float port_gl_sun_h[2];
  * from, stood upright at its place, side-on to the sun; the card draws it into the sun's map with
  * the picture's alpha (NULL: none) */
 void port_gl_caster(const float q[4][3]);
+/* ... and the sun seen where it stands (port_gl_sun_seen), so a tree in a hill's shade is shaded too */
+void port_gl_caster_seen(float seen);
+/* the game's thread: the sun seen at (east, south) on the map, from the hills' shadows baked with the
+ * sun's light on the land (gpufar.c; 1: in the sun, or none baked) */
+float port_gl_sun_seen(float east, float south);
 
-/* ... and the sun's light on the land, smooth (gpufar.c sun_lightmap): the whole map's dim x dim
- * texels (east across, south down) of the sun's angle on the slope (0..255), the light row
- * c0 + c1 x that (0..1) for the ground's light in place of its corners' stepped one, made again
- * when gen changes; NULL: the corners' own light.  Each picture, after port_gl_view */
+/* ... and the sun's light on the land, smooth, with the hills' shadows (gpufar.c sun_lightmap): the
+ * whole map's dim x dim texels (east across, south down) of two bytes, the sun's angle on the slope
+ * and the sun seen (0..255); the light row c0 + c1 x angle (0..1) for the ground's light in
+ * place of its corners' stepped one; made again when gen changes.  The land then casts nothing into
+ * the per-picture shadow map.  NULL: the corners' own light.  Each picture, after port_gl_view */
 void port_gl_sunlight(const uint8_t *map, int dim, float c0, float c1, unsigned gen);
 int port_gl_sunlight_on(void);          /* with "Shadows" (FREEFALL_SUNLIGHT=0 turns it off) */
 

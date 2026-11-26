@@ -528,9 +528,16 @@ uint32_t *port_gl_refl(int W, int r0, int r1, const float rsky[3], uint8_t **not
     return c->refl;
 }
 
-/* the shadows: the next sprite's caster (port_gl_caster; cast 0: none) */
+/* the shadows: the next sprite's caster (port_gl_caster; cast 0: none), and the sun seen where it
+ * stands (port_gl_caster_seen; 1: in the sun) */
 static float caster_q[4][3];
 static int caster_on;
+static float caster_seen = 1;
+
+void port_gl_caster_seen(float seen)
+{
+    caster_seen = seen;
+}
 
 void port_gl_caster(const float q[4][3])
 {
@@ -582,6 +589,18 @@ int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, flo
     caster_on = 0;
     if (fit)
         memcpy(f->fit, fit, sizeof f->fit);
+    if (caster_seen < 1 && c->sun_on) {  /* in a hill's shade: the share of its colour the shade takes */
+        float k = 1 - (c->sun_k < 0.5f ? c->sun_k : 0.5f) * (1 - caster_seen);
+        int i;
+        if (!f->lit) {                  /* (unlit: its colours as they are, times k) */
+            f->fit[0] = f->fit[1] = f->fit[2] = 1;
+            f->fit[3] = f->fit[4] = f->fit[5] = 0;
+            f->lit = 1;
+        }
+        for (i = 0; i < 6; i++)
+            f->fit[i] *= k;
+    }
+    caster_seen = 1;
     return 1;
 }
 
@@ -1334,7 +1353,7 @@ static int setup(SDL_Renderer *r)
         si.code = gpuobj_dxil;
         si.code_size = gpuobj_dxil_len;
         si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-        si.num_samplers = 4;
+        si.num_samplers = 5;
         si.num_uniform_buffers = 1;
         ofs = SDL_CreateGPUShader(dev, &si);
         ovb.pitch = sizeof(GpuObjVert);
@@ -1453,7 +1472,7 @@ static int setup(SDL_Renderer *r)
             SDL_ReleaseGPUShader(dev, ovs2);
         if (ofs2)
             SDL_ReleaseGPUShader(dev, ofs2);
-        slm_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+        slm_tex = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_R8G8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
                            SLM_TEX, SLM_TEX, 1, 1);
         shmap = make_tex(SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
                          SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, SH_DIM, SH_DIM, 1, 1);
@@ -2237,13 +2256,13 @@ static void shadow_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const float
     su[11] += sh_lift;                  /* (the land's casters pushed away from the sun: shadow_fit) */
     SDL_BindGPUGraphicsPipeline(sp, sh_pipe);
     bb.offset = 0;
-    if (c->nv) {
+    if (c->nv && !c->slm) {             /* (the land: with the sun's light on it, its shadows are baked there) */
         bb.buffer = vbuf;
         SDL_BindGPUVertexBuffers(sp, 0, &bb, 1);
         SDL_PushGPUVertexUniformData(cmd, 0, su, sizeof su);
         SDL_DrawGPUPrimitives(sp, (Uint32)c->nv, 1, 0, 0);
     }
-    if (far_on && far_gpu_n) {
+    if (far_on && far_gpu_n && !c->slm) {
         su[12] = 1;
         bb.buffer = far_vbuf;
         SDL_BindGPUVertexBuffers(sp, 0, &bb, 1);
@@ -2435,7 +2454,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         tbytes += gdbytes;
     }
     if (c->slm && slm_tex && c->slm_gen != slm_tex_gen) {   /* the sun's light on the land, when new */
-        slbytes = (Uint32)SLM_TEX * SLM_TEX;
+        slbytes = (Uint32)SLM_TEX * SLM_TEX * 2;
         tbytes += slbytes;
     }
     if (c->ws_on && c->ws && c->ws_gen != ws_tex_gen) {     /* the shallows' field when new */
@@ -3020,7 +3039,8 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         oti.store_op = SDL_GPU_STOREOP_STORE;
         op = SDL_BeginGPURenderPass(cmd, &oti, 1, NULL);
         if (obj_pipe && otex && c->onv) {
-            SDL_GPUTextureSamplerBinding os[4];
+            SDL_GPUTextureSamplerBinding os[5];
+            float ou[32];
             SDL_GPUBufferBinding ob;
             os[0].texture = otex;
             os[0].sampler = point;
@@ -3030,13 +3050,26 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
             os[2].sampler = point;
             os[3].texture = shmap ? shmap : texels;     /* the shadows */
             os[3].sampler = shcmp ? shcmp : point;
+            os[4].texture = slm_tex ? slm_tex : paltex; /* ... the hills' (the sun's light on the land) */
+            os[4].sampler = linclamp ? linclamp : point;
             ob.buffer = obuf;
             ob.offset = 0;
             SDL_BindGPUGraphicsPipeline(op, obj_pipe);
             SDL_BindGPUVertexBuffers(op, 0, &ob, 1);
-            SDL_BindGPUFragmentSamplers(op, 0, os, 4);
+            SDL_BindGPUFragmentSamplers(op, 0, os, 5);
             SDL_PushGPUVertexUniformData(cmd, 0, cam, 8 * sizeof(float));
-            SDL_PushGPUFragmentUniformData(cmd, 0, sh_recv, sizeof sh_recv);
+            memcpy(ou, sh_recv, sizeof sh_recv);     /* the shadows; the view's inverse rows 0 and 2, its
+                                                     * offset, and the sun's light on the land (look's) */
+            memcpy(ou + 16, look + 12, 4 * sizeof(float));
+            memcpy(ou + 20, look + 20, 4 * sizeof(float));
+            memcpy(ou + 24, look + 24, 4 * sizeof(float));
+            memcpy(ou + 28, look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16,
+                   4 * sizeof(float));
+            ou[28 + 3] = c->view_y;             /* (slp.w: the viewer south; ou[28 + 1]: c0 unused here) */
+            ou[28 + 1] = c->view_x;
+            if (!(vbytes || far_on))            /* (look not filled: no ground drawn) */
+                memset(ou + 16, 0, 16 * sizeof(float));
+            SDL_PushGPUFragmentUniformData(cmd, 0, ou, sizeof ou);
             SDL_DrawGPUPrimitives(op, (Uint32)c->onv, 1, 0, 0);
         }
         SDL_EndGPURenderPass(op);
