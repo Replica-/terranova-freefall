@@ -2054,104 +2054,118 @@ static void fx_pass(SDL_GPUCommandBuffer *cmd, const Capture *c)
 }
 
 /* ------------------------------------------------------------------ the shadows
- * The sun's depth map: an orthographic view along the sun's direction (port_gl_sun: in view space,
- * which is the map turned and scaled; a projection along a direction keeps its meaning through
- * that).  It covers what the camera sees out to SH_RANGE squares ahead (the view's frustum to
- * there, seen from the sun), its depth from SH_ABOVE squares toward the sun (the casters above
- * the ground there: hills, buildings) to below the ground.  Its middle moves by whole texels, so
- * the shadows' edges don't crawl as the viewer walks.  rows: the sun's view for drawing (clip x,
- * y, depth 0..1, each of (x, y, z, 1)); recv: the same for the receivers (the map's u, v, depth);
- * shp: on, the shade's strength, a texel, the depth's bias */
-#define SH_RANGE 28.0f
-#define SH_ABOVE 40.0f
+ * The sun's depth map: an orthographic view along the sun, fixed to the map, not to the camera
+ * (fitted to the camera's view it turned and changed size whenever the view moved, even with the
+ * walk's bob, so its texels crawled over the ground and walls the sun grazes flickered).  On the
+ * map (squares east, south and up: the view's inverse, a height of a square 24 of its units, plus
+ * the viewer's place) its axes come from the sun alone, it is SH_HALF * 2 squares across, and its
+ * middle, SH_AHEAD squares ahead of the camera, moves by whole texels; its depth spans SH_DEEP
+ * squares either side of the camera's height.  A projection along a direction keeps its meaning
+ * through the view's turn and scaling, so the rows are the map's composed with the view's inverse.
+ * rows: the sun's view for drawing (clip x, y, depth 0..1, each of view space (x, y, z, 1)); recv:
+ * the same for the receivers (the map's u, v, depth); shp: on, the shade's strength, a texel, the
+ * depth's bias */
+static float sh_lift;                   /* the land's casters' push away from the sun (depth units) */
+#define SH_HALF 32.0f
+#define SH_AHEAD 14.0f
+#define SH_DEEP 60.0f
+#define SH_LIFT 2.0f                    /* the land's casters drawn this many squares away from the sun:
+                                         * the land as cast never quite matches the land as drawn (the
+                                         * game's near squares are split by how they are drawn, the far
+                                         * land is coarser, and both change as the viewer moves), so a
+                                         * hill shading its own slopes flickered; the game's light shades
+                                         * them already.  Hills still shade what lies well below them */
 static int shadow_fit(const Capture *c, float rows[12], float recv[12], float shp[4])
 {
     const float *m = c->m;
-    float w[3], u[3], v[3], h[3], n, unit, umax, zmax, lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
-    float xr[2], yr[2], zr[2], cu, cv, hu, hv, wr, texel;
-    int i, j, k, a;
-    n = sqrtf(c->sun[0] * c->sun[0] + c->sun[1] * c->sun[1] + c->sun[2] * c->sun[2]);
+    float det, inv[9], A[9], w[3], u[3], v[3], n, cam[3], f[2], ctr[3], bq[3], cu, cv, cw, wr, texel, whi;
+    float au[3], av[3], aw[3];
+    int i;
+    det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+    if (det == 0)
+        return 0;
+    inv[0] = (m[4] * m[8] - m[5] * m[7]) / det;     /* view to (south, height units, east) */
+    inv[1] = (m[2] * m[7] - m[1] * m[8]) / det;
+    inv[2] = (m[1] * m[5] - m[2] * m[4]) / det;
+    inv[3] = (m[5] * m[6] - m[3] * m[8]) / det;
+    inv[4] = (m[0] * m[8] - m[2] * m[6]) / det;
+    inv[5] = (m[2] * m[3] - m[0] * m[5]) / det;
+    inv[6] = (m[3] * m[7] - m[4] * m[6]) / det;
+    inv[7] = (m[1] * m[6] - m[0] * m[7]) / det;
+    inv[8] = (m[0] * m[4] - m[1] * m[3]) / det;
+    for (i = 0; i < 9; i++)             /* A: view to the map in squares (south, up, east) */
+        A[i] = i / 3 == 1 ? inv[i] / 24.0f : inv[i];
+    for (i = 0; i < 3; i++)             /* the sun on the map */
+        w[i] = A[3 * i] * c->sun[0] + A[3 * i + 1] * c->sun[1] + A[3 * i + 2] * c->sun[2];
+    n = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
     if (n < 1e-6f)
         return 0;
     for (i = 0; i < 3; i++)
-        w[i] = c->sun[i] / n;
-    h[0] = fabsf(w[1]) < 0.9f ? 0.0f : 1.0f;    /* (a helper not along the sun) */
-    h[1] = fabsf(w[1]) < 0.9f ? 1.0f : 0.0f;
-    h[2] = 0;
-    u[0] = h[1] * w[2] - h[2] * w[1];
-    u[1] = h[2] * w[0] - h[0] * w[2];
-    u[2] = h[0] * w[1] - h[1] * w[0];
-    n = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-    for (i = 0; i < 3; i++)
-        u[i] /= n;
+        w[i] /= n;
+    /* across the sun: horizontal (up x sun), then the third */
+    u[0] = w[2], u[1] = 0, u[2] = -w[0];
+    n = sqrtf(u[0] * u[0] + u[2] * u[2]);
+    if (n < 1e-4f)                      /* (the sun straight overhead) */
+        u[0] = 1, u[2] = 0, n = 1;
+    u[0] /= n, u[2] /= n;
     v[0] = w[1] * u[2] - w[2] * u[1];
     v[1] = w[2] * u[0] - w[0] * u[2];
     v[2] = w[0] * u[1] - w[1] * u[0];
-    /* the view's units a square: ahead (z) along the map, and the most of any axis (a height of a
-     * square is 24 of the matrix's units) */
-    unit = sqrtf(m[6] * m[6] + m[8] * m[8]);
-    umax = 0;
-    for (a = 0; a < 3; a++) {
-        float k24 = a == 1 ? 24.0f : 1.0f;
-        float l = k24 * sqrtf(m[a] * m[a] + m[3 + a] * m[3 + a] + m[6 + a] * m[6 + a]);
-        umax = l > umax ? l : umax;
+    /* a view point p on the map: A (p - mz) + the viewer's place, = A p + bq */
+    for (i = 0; i < 3; i++)
+        bq[i] = -(A[3 * i] * c->mz[0] + A[3 * i + 1] * c->mz[1] + A[3 * i + 2] * c->mz[2]);
+    bq[0] += c->view_y;
+    bq[2] += c->view_x;
+    for (i = 0; i < 3; i++)
+        cam[i] = bq[i];                 /* (the camera: view point 0) */
+    f[0] = A[2], f[1] = A[8];           /* its forward on the map (south, east) */
+    n = sqrtf(f[0] * f[0] + f[1] * f[1]);
+    if (n > 1e-6f)
+        f[0] /= n, f[1] /= n;
+    ctr[0] = cam[0] + f[0] * SH_AHEAD;
+    ctr[1] = cam[1];
+    ctr[2] = cam[2] + f[1] * SH_AHEAD;
+    texel = 2 * SH_HALF / SH_DIM;
+    cu = floorf((u[0] * ctr[0] + u[1] * ctr[1] + u[2] * ctr[2]) / texel + 0.5f) * texel;
+    cv = floorf((v[0] * ctr[0] + v[1] * ctr[1] + v[2] * ctr[2]) / texel + 0.5f) * texel;
+    cw = w[0] * ctr[0] + w[1] * ctr[1] + w[2] * ctr[2];
+    whi = cw + SH_DEEP;
+    wr = 2 * SH_DEEP;
+    for (i = 0; i < 3; i++) {           /* the map's axes composed with A: rows on view space */
+        au[i] = u[0] * A[i] + u[1] * A[3 + i] + u[2] * A[6 + i];
+        av[i] = v[0] * A[i] + v[1] * A[3 + i] + v[2] * A[6 + i];
+        aw[i] = w[0] * A[i] + w[1] * A[3 + i] + w[2] * A[6 + i];
     }
-    if (unit <= 0 || umax <= 0)
-        return 0;
-    zmax = SH_RANGE * unit;
-    if (zmax > FAR_Z * 0.5f)
-        zmax = FAR_Z * 0.5f;
-    xr[0] = -1, xr[1] = (float)c->W / c->hw - 1;    /* the frustum's sides (x / z, y / z) */
-    yr[0] = -1, yr[1] = (float)c->H / c->hh - 1;
-    zr[0] = NEAR_Z, zr[1] = zmax;
-    for (i = 0; i < 2; i++)
-        for (j = 0; j < 2; j++)
-            for (k = 0; k < 2; k++) {
-                float q[3] = { xr[i] * zr[k], yr[j] * zr[k], zr[k] }, d;
-                d = q[0] * u[0] + q[1] * u[1] + q[2] * u[2];
-                lo[0] = d < lo[0] ? d : lo[0], hi[0] = d > hi[0] ? d : hi[0];
-                d = q[0] * v[0] + q[1] * v[1] + q[2] * v[2];
-                lo[1] = d < lo[1] ? d : lo[1], hi[1] = d > hi[1] ? d : hi[1];
-                d = q[0] * w[0] + q[1] * w[1] + q[2] * w[2];
-                lo[2] = d < lo[2] ? d : lo[2], hi[2] = d > hi[2] ? d : hi[2];
-            }
-    hi[2] += SH_ABOVE * umax;           /* the casters toward the sun */
-    lo[2] -= 2 * umax;
-    hu = (hi[0] - lo[0]) * 0.5f;
-    hv = (hi[1] - lo[1]) * 0.5f;
-    hu = hv = hu > hv ? hu : hv;        /* (square texels) */
-    texel = 2 * hu / SH_DIM;
-    cu = floorf((lo[0] + hi[0]) * 0.5f / texel) * texel;
-    cv = floorf((lo[1] + hi[1]) * 0.5f / texel) * texel;
-    hu += texel, hv += texel;
-    wr = hi[2] - lo[2];
-    if (hu <= 0 || wr <= 0)
-        return 0;
-    for (i = 0; i < 3; i++) {
-        rows[i] = u[i] / hu;
-        rows[4 + i] = v[i] / hv;
-        rows[8 + i] = -w[i] / wr;
-        recv[i] = u[i] / (2 * hu);
-        recv[4 + i] = -v[i] / (2 * hv);
-        recv[8 + i] = -w[i] / wr;
+    {
+        float ub = u[0] * bq[0] + u[1] * bq[1] + u[2] * bq[2], vb = v[0] * bq[0] + v[1] * bq[1] + v[2] * bq[2];
+        float wb = w[0] * bq[0] + w[1] * bq[1] + w[2] * bq[2];
+        for (i = 0; i < 3; i++) {
+            rows[i] = au[i] / SH_HALF;
+            rows[4 + i] = av[i] / SH_HALF;
+            rows[8 + i] = -aw[i] / wr;
+            recv[i] = au[i] / (2 * SH_HALF);
+            recv[4 + i] = -av[i] / (2 * SH_HALF);
+            recv[8 + i] = -aw[i] / wr;
+        }
+        rows[3] = (ub - cu) / SH_HALF;
+        rows[7] = (vb - cv) / SH_HALF;
+        rows[11] = (whi - wb) / wr;
+        recv[3] = 0.5f + (ub - cu) / (2 * SH_HALF);
+        recv[7] = 0.5f - (vb - cv) / (2 * SH_HALF);
+        recv[11] = rows[11];
     }
-    rows[3] = -cu / hu;
-    rows[7] = -cv / hv;
-    rows[11] = hi[2] / wr;
-    recv[3] = 0.5f - cu / (2 * hu);
-    recv[7] = 0.5f + cv / (2 * hv);
-    recv[11] = hi[2] / wr;
     shp[0] = 1;
     shp[1] = c->sun_k < 0.5f ? c->sun_k : 0.5f;    /* (the ambient light's share, at most half taken: the
                                                      * game's own shading darkens the sides away from the
                                                      * sun already, and a black shade hid what was in it) */
     shp[2] = 1.0f / SH_DIM;
-    shp[3] = 0.04f * umax / wr;         /* (a twenty-fifth of a square: the map's texels are coarser) */
+    shp[3] = 0.04f / wr;                /* (a twenty-fifth of a square) */
+    sh_lift = SH_LIFT / wr;
     {
         static int told;
         if (!told++)
-            port_log("Shadows: the sun's map %d texels across %.1f squares (%.1f texels a square), %.0f deep\n", SH_DIM,
-                     2 * hu / unit, SH_DIM / (2 * hu / unit), wr / umax);
+            port_log("Shadows: the sun's map %d texels across %.0f squares (%.1f texels a square), %.0f deep, "
+                     "fixed to the map\n", SH_DIM, 2 * SH_HALF, SH_DIM / (2 * SH_HALF), wr);
     }
     return 1;
 }
@@ -2184,6 +2198,7 @@ static void shadow_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const float
     memcpy(su + 28, c->mz, sizeof c->mz);
     su[32] = c->far_d[0];
     su[33] = c->far_d[1];
+    su[11] += sh_lift;                  /* (the land's casters pushed away from the sun: shadow_fit) */
     SDL_BindGPUGraphicsPipeline(sp, sh_pipe);
     bb.offset = 0;
     if (c->nv) {
