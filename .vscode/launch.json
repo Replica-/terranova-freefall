@@ -1,177 +1,112 @@
 {
-    // The game traps integer divides by zero on purpose (port/core/divtrap.c), as the DOS game
-    // did: gdb must pass SIGFPE on to it, or the game stops on the first one and seems frozen.
+    // The Visual Studio debugger (cppvsdbg, C/C++ extension): it starts at once and stops only on
+    // a crash (the game's own divide traps are handled and pass by); Ctrl+F5 runs with no debugger.
+    // Not gdb (msys, 64-bit, on this 32-bit Release build: slow to start, addresses only), and not
+    // node-terminal (it needs the JavaScript debugger and did not launch).
     "version": "0.2.0",
     "configurations": [
         {
-            // no debugger: full speed.  gdb cost a third of the frame rate or more while the game's
-            // divisions trapped (each one a stop of every thread; they no longer trap: the overflow is
-            // found before dividing, include/fix.h), and cppdbg's "Run Without Debugging" still uses gdb.
-            // node-terminal only runs the command in the terminal; it attaches to Node.js alone.
             "name": "Terra Nova: Freefall (release)",
-            "type": "node-terminal",
+            "type": "cppvsdbg",
             "request": "launch",
             "preLaunchTask": "build tnfree",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue"],
             "cwd": "${workspaceFolder}/build",
-            "command": "& .\\tnfree.exe --game 'D:\\Games\\Terra Nova Strike Force Centauri\\TN' --cd 'D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue'"
+            "console": "integratedTerminal"
         },
         {
             "name": "Terra Nova: Freefall (release, test battle)",
-            "type": "node-terminal",
+            "type": "cppvsdbg",
             "request": "launch",
             "preLaunchTask": "build tnfree",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--play", "test"],
             "cwd": "${workspaceFolder}/build",
-            "command": "& .\\tnfree.exe --game 'D:\\Games\\Terra Nova Strike Force Centauri\\TN' --cd 'D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue' --play test"
+            "console": "integratedTerminal"
         },
         {
             "name": "Terra Nova: Freefall (release, calm test)",
-            "type": "node-terminal",
+            "type": "cppvsdbg",
             "request": "launch",
             "preLaunchTask": "build tnfree",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--play", "calm"],
             "cwd": "${workspaceFolder}/build",
-            "command": "& .\\tnfree.exe --game 'D:\\Games\\Terra Nova Strike Force Centauri\\TN' --cd 'D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue' --play calm"
+            "console": "integratedTerminal"
         },
         {
             // New Game starts the campaign at the mission picked from the list (the "mission" input)
             "name": "Terra Nova: Freefall (release, campaign from a mission)",
-            "type": "node-terminal",
+            "type": "cppvsdbg",
             "request": "launch",
             "preLaunchTask": "build tnfree",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--mission", "${input:mission}"],
             "cwd": "${workspaceFolder}/build",
-            "command": "& .\\tnfree.exe --game 'D:\\Games\\Terra Nova Strike Force Centauri\\TN' --cd 'D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue' --mission ${input:mission}"
+            "console": "integratedTerminal"
         },
         {
             // straight into the picked mission (testing: no movies, menus or briefing; quits at its end)
             "name": "Terra Nova: Freefall (release, play a mission)",
-            "type": "node-terminal",
+            "type": "cppvsdbg",
             "request": "launch",
             "preLaunchTask": "build tnfree",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--play", "${input:mission}"],
             "cwd": "${workspaceFolder}/build",
-            "command": "& .\\tnfree.exe --game 'D:\\Games\\Terra Nova Strike Force Centauri\\TN' --cd 'D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue' --play ${input:mission}"
+            "console": "integratedTerminal"
         },
         {
             // the built-in benchmark: a fixed course through mission 3, results in build/tnfree-bench.txt
             "name": "Terra Nova: Freefall (release, benchmark)",
-            "type": "node-terminal",
+            "type": "cppvsdbg",
             "request": "launch",
             "preLaunchTask": "build tnfree",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--bench"],
             "cwd": "${workspaceFolder}/build",
-            "command": "& .\\tnfree.exe --game 'D:\\Games\\Terra Nova Strike Force Centauri\\TN' --cd 'D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue' --bench"
+            "console": "integratedTerminal"
         },
         {
             // the sampling profiler (docs/PORTING.md, Testing without a screen) in the calm test: the
             // game thread's samples to build/profile-game.txt, to be named with `nm -n tnfree.exe`
             "name": "Terra Nova: Freefall (release, profile the game thread)",
-            "type": "node-terminal",
+            "type": "cppvsdbg",
             "request": "launch",
             "preLaunchTask": "build tnfree",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--play", "calm"],
+            "environment": [
+                { "name": "FREEFALL_PROFILE", "value": "profile-game.txt" }
+            ],
             "cwd": "${workspaceFolder}/build",
-            "command": "$env:FREEFALL_PROFILE='profile-game.txt'; Remove-Item Env:FREEFALL_PROFILE_DISPLAY -ErrorAction SilentlyContinue; & .\\tnfree.exe --game 'D:\\Games\\Terra Nova Strike Force Centauri\\TN' --cd 'D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue' --play calm"
+            "console": "integratedTerminal"
         },
         {
             // ... the display thread's (the picture's making and sending) to build/profile-display.txt
             "name": "Terra Nova: Freefall (release, profile the display thread)",
-            "type": "node-terminal",
+            "type": "cppvsdbg",
             "request": "launch",
             "preLaunchTask": "build tnfree",
-            "cwd": "${workspaceFolder}/build",
-            "command": "$env:FREEFALL_PROFILE='profile-display.txt'; $env:FREEFALL_PROFILE_DISPLAY='1'; & .\\tnfree.exe --game 'D:\\Games\\Terra Nova Strike Force Centauri\\TN' --cd 'D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue' --play calm"
-        },
-        {
-            "name": "Terra Nova: Freefall (debug)",
-            "type": "cppdbg",
-            "request": "launch",
             "program": "${workspaceFolder}/build/tnfree.exe",
-            "preLaunchTask": "build tnfree",
-            "args": [
-                "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN",
-                "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue"
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--play", "calm"],
+            "environment": [
+                { "name": "FREEFALL_PROFILE", "value": "profile-display.txt" },
+                { "name": "FREEFALL_PROFILE_DISPLAY", "value": "1" }
             ],
             "cwd": "${workspaceFolder}/build",
-            "externalConsole": false,
-            "MIMode": "gdb",
-            "miDebuggerPath": "C:\\msys64\\usr\\bin\\gdb.exe",
-            "symbolLoadInfo": { "loadAll": false, "exceptionList": "tnfree.exe" },
-            "setupCommands": [
-                { "description": "Pass divide traps to the game", "text": "handle SIGFPE nostop noprint pass" }
-            ]
-        },
-        {
-            // as above, without building first: runs the tnfree.exe already in build under gdb
-            "name": "Terra Nova: Freefall (debug, no build)",
-            "type": "cppdbg",
-            "request": "launch",
-            "program": "${workspaceFolder}/build/tnfree.exe",
-            "args": [
-                "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN",
-                "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue"
-            ],
-            "cwd": "${workspaceFolder}/build",
-            "externalConsole": false,
-            "MIMode": "gdb",
-            "miDebuggerPath": "C:\\msys64\\usr\\bin\\gdb.exe",
-            "symbolLoadInfo": { "loadAll": false, "exceptionList": "tnfree.exe" },
-            "setupCommands": [
-                { "description": "Pass divide traps to the game", "text": "handle SIGFPE nostop noprint pass" }
-            ]
-        },
-        {
-            "name": "Terra Nova: Freefall (test battle)",
-            "type": "cppdbg",
-            "request": "launch",
-            "program": "${workspaceFolder}/build/tnfree.exe",
-            "preLaunchTask": "build tnfree",
-            "args": [
-                "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN",
-                "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue",
-                "--play", "test"
-            ],
-            "cwd": "${workspaceFolder}/build",
-            "externalConsole": false,
-            "MIMode": "gdb",
-            "miDebuggerPath": "C:\\msys64\\usr\\bin\\gdb.exe",
-            "symbolLoadInfo": { "loadAll": false, "exceptionList": "tnfree.exe" },
-            "setupCommands": [
-                { "description": "Pass divide traps to the game", "text": "handle SIGFPE nostop noprint pass" }
-            ]
-        },
-        {
-            // a quiet test: three enemies (a squad, a vehicle, an aircraft) on map 11 (green sky,
-            // a lake, alien plants); --play calm,N for another map (7: a red desert with a base)
-            "name": "Terra Nova: Freefall (calm test)",
-            "type": "cppdbg",
-            "request": "launch",
-            "program": "${workspaceFolder}/build/tnfree.exe",
-            "preLaunchTask": "build tnfree",
-            "args": [
-                "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN",
-                "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue",
-                "--play", "calm"
-            ],
-            "cwd": "${workspaceFolder}/build",
-            "externalConsole": false,
-            "MIMode": "gdb",
-            "miDebuggerPath": "C:\\msys64\\usr\\bin\\gdb.exe",
-            "symbolLoadInfo": { "loadAll": false, "exceptionList": "tnfree.exe" },
-            "setupCommands": [
-                { "description": "Pass divide traps to the game", "text": "handle SIGFPE nostop noprint pass" }
-            ]
+            "console": "integratedTerminal"
         },
         {
             // no window, no sound: boots to the main menu, saves a screenshot every 3 s to
             // build/headless/shots and quits after 20 s.  Its own config and saves in build/headless.
             "name": "Headless: boot to menu (no audio)",
-            "type": "cppdbg",
+            "type": "cppvsdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/build/tnfree.exe",
             "preLaunchTask": "build tnfree",
-            "args": [
-                "--user", "headless",
-                "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN",
-                "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue",
-                "--music", "off"
-            ],
-            "cwd": "${workspaceFolder}/build",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--user", "headless", "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--music", "off"],
             "environment": [
                 { "name": "SDL_VIDEO_DRIVER", "value": "offscreen" },
                 { "name": "SDL_AUDIO_DRIVER", "value": "dummy" },
@@ -179,29 +114,18 @@
                 { "name": "FREEFALL_SHOT_EVERY", "value": "3000" },
                 { "name": "FREEFALL_SCRIPT", "value": "3000:kEscape;5000:kEscape;7000:kEscape;9000:kEscape;20000:q" }
             ],
-            "externalConsole": false,
-            "MIMode": "gdb",
-            "miDebuggerPath": "C:\\msys64\\usr\\bin\\gdb.exe",
-            "symbolLoadInfo": { "loadAll": false, "exceptionList": "tnfree.exe" },
-            "setupCommands": [
-                { "description": "Pass divide traps to the game", "text": "handle SIGFPE nostop noprint pass" }
-            ]
+            "cwd": "${workspaceFolder}/build",
+            "console": "integratedTerminal"
         },
         {
             // no window, no sound: starts a random scenario (docs/PORTING.md), plays 15 s of it with
             // a screenshot every 5 s to build/headless/shots, then quits
             "name": "Headless: random scenario mission (no audio)",
-            "type": "cppdbg",
+            "type": "cppvsdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/build/tnfree.exe",
             "preLaunchTask": "build tnfree",
-            "args": [
-                "--user", "headless",
-                "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN",
-                "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue",
-                "--music", "off"
-            ],
-            "cwd": "${workspaceFolder}/build",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--user", "headless", "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--music", "off"],
             "environment": [
                 { "name": "SDL_VIDEO_DRIVER", "value": "offscreen" },
                 { "name": "SDL_AUDIO_DRIVER", "value": "dummy" },
@@ -209,28 +133,18 @@
                 { "name": "FREEFALL_SHOT_EVERY", "value": "5000" },
                 { "name": "FREEFALL_SCRIPT", "value": "3000:kEscape;5000:kEscape;7000:kEscape;9000:kEscape;11000:m450,370;11500:c;14000:m320,456;14500:c;18000:m510,444;18500:c;+15000:q" }
             ],
-            "externalConsole": false,
-            "MIMode": "gdb",
-            "miDebuggerPath": "C:\\msys64\\usr\\bin\\gdb.exe",
-            "symbolLoadInfo": { "loadAll": false, "exceptionList": "tnfree.exe" },
-            "setupCommands": [
-                { "description": "Pass divide traps to the game", "text": "handle SIGFPE nostop noprint pass" }
-            ]
+            "cwd": "${workspaceFolder}/build",
+            "console": "integratedTerminal"
         },
         {
             "name": "Terra Nova: Freefall (check data)",
-            "type": "cppdbg",
+            "type": "cppvsdbg",
             "request": "launch",
-            "program": "${workspaceFolder}/build/tnfree.exe",
             "preLaunchTask": "build tnfree",
-            "args": [
-                "--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN",
-                "--check"
-            ],
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--check"],
             "cwd": "${workspaceFolder}/build",
-            "externalConsole": false,
-            "MIMode": "gdb",
-            "miDebuggerPath": "C:\\msys64\\usr\\bin\\gdb.exe"
+            "console": "integratedTerminal"
         }
     ],
     "inputs": [
