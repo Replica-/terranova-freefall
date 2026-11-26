@@ -4612,8 +4612,8 @@ static void refl_bands(long top, long bot)
             e = bot < y1 ? bot : y1;
             for (p = base + r * row; r < e; r++, p += row) {
                 uchar c = *p;
-                if (sky_water[c])
-                    *p = sky_refl_row[r][base[(2 * top - r) * row + off[c]]];
+                if (sky_water[c])   /* (a mirror row above the canvas: its top row, P148) */
+                    *p = sky_refl_row[r][base[(2 * top - r > 0 ? 2 * top - r : 0) * row + off[c]]];
             }
             r = l0[x] > y0 ? l0[x] : y0;
             e = sky_cols_save[x] < y1 ? sky_cols_save[x] : y1;
@@ -4644,6 +4644,13 @@ void rndsky_2A8658(void)
         r = hview_cols[x];
         p = grd_canvas->bm.bits + x;
         lim = h0 < bot ? h0 : bot;
+#ifndef TN_WATCOM_ABI
+        /* P148: the terrain's line can be far above the canvas (looking down at the land from a
+         * height): its rows there don't exist.  The original read and wrote memory before the
+         * canvas (DOS had no protection); the port crashed (bad memory read, r about -16000) */
+        if (r < 0)
+            r = 0;
+#endif
         if (r < top && top < lim) {
             p += row * r;
             for (; r < top; r++, p += row)
@@ -4662,6 +4669,28 @@ void rndsky_2A8658(void)
         p = base + row * r;
         if (r < lim) {
             void *blk[3];
+#ifndef TN_WATCOM_ABI
+            /* (P148: the rows whose mirror row is on the canvas as the original; below them the
+             * mirror row would be above it: they mirror its top row) */
+            long n = bot - r, ok = 2 * top - r + 1;
+            if (ok < n) {
+                long k, rr;
+                if (ok > 0) {
+                    blk[0] = &sky_refl_row[r];
+                    blk[1] = sky_refl_off;
+                    blk[2] = sky_water;
+                    rasm_2B2785(p, src, row, (ulong)ok, blk);
+                }
+                for (k = ok > 0 ? ok : 0, rr = r + k; k < n; k++, rr++) {
+                    uchar *d = p + k * row;
+                    if (sky_water[*d])
+                        *d = sky_refl_row[rr][base[sky_refl_off[*d]]];
+                }
+                p += (lim - r) * row;
+                r = lim;
+                goto refl_done;
+            }
+#endif
             blk[0] = &sky_refl_row[r];
             blk[1] = sky_refl_off;
             blk[2] = sky_water;
@@ -4669,6 +4698,9 @@ void rndsky_2A8658(void)
             p += (lim - r) * row;
             r = lim;
         }
+#ifndef TN_WATCOM_ABI
+refl_done:
+#endif
         for (; r < h0; r++, p += row)
             if (sky_water[*p])
                 *p = t15[*p];
