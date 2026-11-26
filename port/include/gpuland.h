@@ -150,6 +150,26 @@ void port_gl_far_draw(unsigned gen, float dx, float dy, const uint8_t *const *te
  * numbers) or flat (tex NULL, colour), through the light table ltab (24 x 256; NULL: unlit) */
 void port_gl_poly(const PortGlVert *v, int n, const uint8_t *tex, int colour, const uint8_t *ltab);
 
+/* ... before it: its tex is a blast mark's copy (blasttm.c) of the planet texture base: the card
+ * draws base (the ground pack's, if it has it) burnt where the mark is (NULL: not a copy) */
+void port_gl_blast_base(const uint8_t *base);
+
+/* the shadows: the sun as a direction toward it in view space (gpufar.c, after port_gl_view), and
+ * how much of the light it gives (0..1: in the shade the colour keeps 1 - that); NULL: no sun,
+ * no shadows */
+void port_gl_sun(const float d[3], float k);
+extern int port_shadows;                /* the setting (screen_shadows=on; FREEFALL_SHADOWS=0 turns them off) */
+/* ... the sun's way on the map (gpufar.c: south, east, a unit; 0, 0 none), for the sprites' casters */
+extern float port_gl_sun_h[2];
+/* ... the game's thread (drawobj.c), just before a plant's or rock's sprite is drawn: the quad
+ * (view space: its picture's bottom left, bottom right, top right, top left) it casts its shadow
+ * from, stood upright at its place, side-on to the sun; the card draws it into the sun's map with
+ * the picture's alpha (NULL: none) */
+void port_gl_caster(const float q[4][3]);
+
+/* the viewer on the map (squares east, south), set before port_gl_view (gpufar.c) */
+extern float port_gl_vx, port_gl_vy;
+
 /* the game's thread (src/3d/tmap.c): a textured polygon of an object (a unit, a building...) as
  * the 3D library draws it into the sharp canvas: its points on the canvas (sx, sy in pixels) and
  * their depth (z), texels (u, v) and light; its texture w x h colour numbers (key: the same

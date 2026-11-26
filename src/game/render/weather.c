@@ -1281,8 +1281,10 @@ static void gl_catch(TrVert **pts, long n, const uchar *tex, int colour, const u
 {
     PortGlVert v[16];
     long i;
-    if (!port_gl_capturing || !port_s3d_on || n < 3 || n > 16 || grd_canvas->gc.fill_type)
+    if (!port_gl_capturing || !port_s3d_on || n < 3 || n > 16 || grd_canvas->gc.fill_type) {
+        port_gl_blast_base(NULL);
         return;                         /* (the infrared: the game's own) */
+    }
     if (gl_haze_lt && lt)               /* the card fogs every pixel itself */
         lt = gl_haze_lt;
     for (i = 0; i < n; i++) {
@@ -1376,7 +1378,11 @@ static void gl_fill(TrVert **pts, long n, const uchar *tex)
 }
 #define GL_CATCH(pts, n, tex, colour, lt) gl_catch(pts, n, tex, colour, lt)
 #define GL_SHADOW(on) (port_gl_capturing ? port_gl_shadow(on) : (void)0)
+/* a scorched square's texture is the game's blast copy (cell_tex): the card is told the planet
+ * texture under it, and draws that with a burn of its own where the mark is (gpuland.frag.hlsl) */
+#define GL_BASE(x, y) (CELL(x, y)[0] & 0x40 ? port_gl_blast_base(planet_tex[CELL(x, y)[0] & 0x3F]) : (void)0)
 #else
+#define GL_BASE(x, y) ((void)0)
 #define GL_CATCH(pts, n, tex, colour, lt) ((void)0)
 #define GL_SHADOW(on) ((void)0)
 #endif
@@ -1395,6 +1401,7 @@ uchar weather_2B2340(TrVert **pts, long n, long x, long y)
     terr_tex_bm.bits = cell_tex(x, y);
 #ifndef TN_WATCOM_ABI
     if (gl_plain()) {                   /* GPU rendering draws it (gl_fill) */
+        GL_BASE(x, y);
         GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
         gl_fill(pts, n, terr_tex_bm.bits);
         return 1;
@@ -1404,10 +1411,12 @@ uchar weather_2B2340(TrVert **pts, long n, long x, long y)
         pts[i]->b = fix_div(0x10000, pts[i]->z);
 #ifndef TN_WATCOM_ABI
     if (pack_mark(pts, n, x, y, 0x68)) {
+        GL_BASE(x, y);
         GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
         return 1;
     }
 #endif
+    GL_BASE(x, y);
     GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
     GL_SHADOW(1);
     WATCOM_CALL(grd_canvas_table[0x68 + terr_tex_bm.type * 2], (long)&terr_tex_bm, n, (long)pts);
@@ -1422,15 +1431,18 @@ uchar weather_2B2418(TrVert **pts, long n, long x, long y)
     terr_tex_bm.bits = cell_tex(x, y);
 #ifndef TN_WATCOM_ABI
     if (gl_plain()) {                   /* GPU rendering draws it (gl_fill) */
+        GL_BASE(x, y);
         GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
         gl_fill(pts, n, terr_tex_bm.bits);
         return 1;
     }
     if (pack_mark(pts, n, x, y, 0x42)) {
+        GL_BASE(x, y);
         GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
         return 1;
     }
 #endif
+    GL_BASE(x, y);
     GL_CATCH(pts, n, terr_tex_bm.bits, 0, grd_screen->ltab);
     GL_SHADOW(1);
     WATCOM_CALL(grd_canvas_table[0x42 + terr_tex_bm.type * 2], (long)&terr_tex_bm, n, (long)pts);

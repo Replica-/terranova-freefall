@@ -13,11 +13,15 @@
  * two steps) the game's pixel stays (gpuland_mix).
  * Left out for now: water (the game's), the textures' turn by the square's variant, the infrared. */
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include "g5_a.h"
 #include "g5_c.h"
 #include "g6_b.h"
 #include "mapedge.h"
 #include "gpuland.h"
+
+void port_log(const char *fmt, ...);
 
 extern ushort port_poly_have[PF_W][PF_W], port_poly_gen;   /* terrstrp.c: squares with polygons */
 int port_hz_water(uchar *c);                                /* haze.c */
@@ -122,6 +126,8 @@ static void far_square(long gx, long gy, long s, long r)
         long f = (port_fog_at(((gx << 16) + (s << 15)) - ff_view.x, ((gy << 16) + (s << 15)) - ff_view.y) + 0x80) >> 8;
         lt = port_fog_ltab((int)lv, lt, (int)f);
     }
+    if (s == 1 && (t & 0x40))           /* a blast mark's copy: the clean texture under it (gpuland.h) */
+        port_gl_blast_base(planet_tex[t & 0x3F]);
     port_gl_poly(v, 4, tex, 0, lt);
 }
 
@@ -258,6 +264,86 @@ static int far_kept(void)
     return fk.gen != 0;
 }
 
+/* The sun for the shadows (gpuland.c): the map's sun (ffpipe.c ffpipe_29E5FC: its heading and
+ * elevation, as the sky draws it, rndsky.c; its diffuse and ambient light) as a direction toward
+ * it in view space.  On the map a square is 24 of the heights' units (the view's height column is
+ * scaled by 1/24, g5_b.h FfView); the sun's heading is turned from the camera's (its forward and
+ * right on the map: the view's inverse) by the sun's heading less the camera's, as the sky places
+ * it.  No shadows in the infrared, with no sun light, or with the sun at or below the horizon.
+ * FREEFALL_SUN_AT=a[,e] (testing): the sun a degrees round from the camera's way (90: on its right),
+ * e above the horizon */
+float port_gl_sun_h[2];
+
+static void sun_view(const float *M)
+{
+    const uchar *sun = game_map_35BFB4 ? *(const uchar **)(game_map_35BFB4 + 0x3A) : NULL;
+    float inv[9], det, f[2], r[2], n, a, e, h[2], d[3], amb, diff;
+    if (!sun || grd_canvas->gc.fill_type) {
+        port_gl_sun(NULL, 0);
+        return;
+    }
+    diff = *(const fix *)(sun + 4) / 65536.0f;
+    amb = *(const fix *)(sun + 8) / 65536.0f;
+    e = (short)*(const ushort *)(sun + 2) * (6.2831853f / 65536.0f);
+    a = (ushort)(*(const ushort *)sun - ff_view.heading) * (6.2831853f / 65536.0f);
+    {                                   /* (testing: FREEFALL_SUN_AT) */
+        const char *t = getenv("FREEFALL_SUN_AT");
+        if (t) {
+            a = (float)atof(t) * 3.14159265f / 180;
+            if (strchr(t, ','))
+                e = (float)atof(strchr(t, ',') + 1) * 3.14159265f / 180;
+        }
+    }
+    if (diff <= 0.02f || e <= 0.02f) {
+        port_gl_sun(NULL, 0);
+        return;
+    }
+    det = M[0] * (M[4] * M[8] - M[5] * M[7]) - M[1] * (M[3] * M[8] - M[5] * M[6]) + M[2] * (M[3] * M[7] - M[4] * M[6]);
+    if (det == 0) {
+        port_gl_sun(NULL, 0);
+        return;
+    }
+    inv[0] = (M[4] * M[8] - M[5] * M[7]) / det;     /* (rows: ey, h, ex from view x, y, z) */
+    inv[1] = (M[2] * M[7] - M[1] * M[8]) / det;
+    inv[2] = (M[1] * M[5] - M[2] * M[4]) / det;
+    inv[6] = (M[3] * M[7] - M[4] * M[6]) / det;
+    inv[7] = (M[1] * M[6] - M[0] * M[7]) / det;
+    inv[8] = (M[0] * M[4] - M[1] * M[3]) / det;
+    f[0] = inv[2], f[1] = inv[8];                   /* the camera's forward on the map (ey, ex) */
+    r[0] = inv[0], r[1] = inv[6];                   /* ... and right */
+    n = sqrtf(f[0] * f[0] + f[1] * f[1]);
+    if (n < 1e-6f) {
+        port_gl_sun(NULL, 0);
+        return;
+    }
+    f[0] /= n, f[1] /= n;
+    n = sqrtf(r[0] * r[0] + r[1] * r[1]);
+    if (n < 1e-6f) {
+        port_gl_sun(NULL, 0);
+        return;
+    }
+    r[0] /= n, r[1] /= n;
+    h[0] = cosf(a) * f[0] + sinf(a) * r[0];
+    h[1] = cosf(a) * f[1] + sinf(a) * r[1];
+    port_gl_sun_h[0] = h[0];
+    port_gl_sun_h[1] = h[1];
+    {
+        float ey = h[0] * cosf(e), up = 24.0f * sinf(e), ex = h[1] * cosf(e);
+        d[0] = ey * M[0] + up * M[1] + ex * M[2];
+        d[1] = ey * M[3] + up * M[4] + ex * M[5];
+        d[2] = ey * M[6] + up * M[7] + ex * M[8];
+    }
+    {
+        static int told;
+        if (!told++)
+            port_log("Shadows: the sun at heading %u, elevation %d (light %.2f, ambient %.2f); toward it in view "
+                     "space %.3f %.3f %.3f\n", *(const ushort *)sun, (short)*(const ushort *)(sun + 2), diff, amb, d[0],
+                     d[1], d[2]);
+    }
+    /* in the shade only the ambient light: the colour kept by that share of the two */
+    port_gl_sun(d, amb + diff > 0 ? diff / (amb + diff) : 0);
+}
+
 void port_gl_far(void)
 {
     const fix *m = ff_view.m;
@@ -284,7 +370,10 @@ void port_gl_far(void)
         port_fog_view(&ff_cam);
     /* the view and the fog, for the card to fog each pixel by its distance on the map */
     gpu_fog = fs.gpu_fog = port_fog_gpu(&fog_s, &fog_e, &fog_c);
+    port_gl_vx = vx;
+    port_gl_vy = vy;
     port_gl_view(M, mz, gpu_fog, fog_s, fog_e, fog_c);
+    sun_view(M);
     if (game_41DE34 && !grd_canvas->gc.fill_type) {
         /* the planets whose water the game draws as land (ffpipe.c: no sky, no reflection): the
          * card draws it as water.  Water is the ground kinds of terrain_bitmask, where the units

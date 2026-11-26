@@ -21,6 +21,8 @@
  * embers glowing while the ruin burns.  params.y: the game's time (s), the embers' flicker.
  * "Ground pack" (port/mods/hdground.c): a texture the pack has (hdmap) is its picture instead,
  * 256 x 256 with mipmaps, filtered, lit by the light row's fit as the far land is.
+ * The shadows (gpuland.c): the sun's depth map (sun_lit), the shade keeping the ambient light's
+ * share of the colour, before the effects' lights and the fog.
  * SDL_GPU's layout for fragment shaders: textures and samplers in space 2, uniforms in space 3. */
 #ifdef __spirv__
 #define VK(x) [[vk::x]]
@@ -43,6 +45,8 @@ VK(binding(11, 2)) SamplerState hds : register(s5, space2);
 VK(binding(12, 2)) Texture2DArray<float4> skytex : register(t6, space2);  /* the water's sky: the clouds in colour, a layer
                                                                           * for each distance shade, mipmapped */
 VK(binding(13, 2)) SamplerState skys : register(s6, space2);
+VK(binding(14, 2)) Texture2D<float> shmap : register(t7, space2);           /* the sun's depth map (the shadows) */
+VK(binding(15, 2)) SamplerComparisonState shs : register(s7, space2);
 
 VK(binding(0, 3))
 cbuffer Look : register(b0, space3) {
@@ -69,6 +73,8 @@ cbuffer Look : register(b0, space3) {
                          * half_w, half_h, zx; zy, the sun's angles a, b, the horizon's; how low the sun
                          * is, the light's r, g, b; its strength, the fog on */
     float4 sglow_px;    /* ... the canvas's pixels a pixel here (x, y) */
+    float4 sh0, sh1, sh2;   /* the shadows: view space to the sun's depth map (u, v, depth) */
+    float4 shp;         /* ... on, the shade's strength (1 - its colour kept), a texel (u), the depth's bias */
 };
 
 static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
@@ -118,9 +124,32 @@ float3 scorched(float3 c, float3 view)
     return c;
 }
 
+/* the sun's shadow at view-space point v: the colour's share kept (1 in the sun).  Its depth in
+ * the sun's map against the map's, softened over 3 x 3 texels (each compared by the sampler:
+ * bilinear between them), faded out toward the map's edges */
+float sun_lit(float3 v)
+{
+    if (shp.x < 0.5)
+        return 1.0;
+    float4 q = float4(v, 1.0);
+    float2 uv = float2(dot(sh0, q), dot(sh1, q));
+    float d = dot(sh2, q) - shp.w;
+    float2 e = min(uv, 1.0 - uv);
+    float edge = saturate(min(e.x, e.y) * 20.0);
+    if (edge <= 0.0 || d >= 1.0)
+        return 1.0;
+    float lit = 0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+            lit += shmap.SampleCmpLevelZero(shs, uv + float2(x, y) * shp.z, d);
+    lit /= 9.0;
+    return 1.0 - shp.y * (1.0 - lit) * edge;
+}
+
 float3 lit_by_fx(float3 c, float3 view)
 {
     float3 l = 0;
+    c *= sun_lit(view);
     for (int k = 0; k < 8; k++) {
         if (lpos[k].w <= 0.0)
             break;
@@ -337,6 +366,34 @@ float3 watered(float3 ground, float2 uv, int layer, float L, int lt, float tpp, 
     return lerp(ground, c, smoothstep(0.25, 0.75, share));
 }
 
+/* A blast mark's copy (blasttm.c; gpuland.c tells which layer is one, and the clean texture
+ * under it): the game's mark (where the copy differs from the ground: alpha 0 in its colours)
+ * only says where the ground burnt, taken coarse (its 16 x 16 level: smooth blobs); the burn is
+ * drawn at full resolution over the clean ground, as the effects' burnt patches (scorched):
+ * darkened, charred in the middle, a ragged edge and a fine grain.  The noise is on the map
+ * (squares: the viewer, params.zw, plus the point from it), so neighbouring squares' burns
+ * meet and nothing slides as the viewer moves.  q: the point in its square (texels) */
+float3 burnt(float3 c, float2 q, int mark, float tpp, float3 view)
+{
+    float cov = 1.0 - colours.SampleLevel(trilinear, float3(clamp(q, 2.0, 62.0) / 64.0, mark), 2.0).a;
+    float3 p = view - mz.xyz;
+    float2 w = float2(dot(inv0.xyz, p), dot(inv2.xyz, p)) + params.zw;
+    float n = (vnoise(w * 2.5) - 0.5) * 0.9 + (vnoise(w * 8.0 + 31.0) - 0.5) * 0.45 +
+              (vnoise(w * 24.0 + 57.0) - 0.5) * 0.2;
+    float k = cov * 1.5 + n;
+    float aa = max(tpp / 64.0 * 20.0, 0.02);       /* (the edge about a pixel soft: k changes ~12 a square) */
+    float m = smoothstep(0.6 - aa, 0.6 + aa, k) * 0.75 + smoothstep(0.25, 0.75, k) * 0.25;
+    if (m <= 0.0)
+        return c;
+    float core = smoothstep(1.0 - aa, 1.0 + aa * 3.0, k);
+    float g = vnoise(w * 60.0) * 0.6 + vnoise(w * 150.0 + 13.0) * 0.4;     /* the char's grain */
+    c = lerp(c, c * (0.42 + 0.16 * g), m);
+    c = lerp(c, c * (0.04 + 0.07 * g) + float3(0.014, 0.012, 0.01), core);
+    /* a faint brown ring at the soot's edge: the ground scorched, not burnt black */
+    float ring = smoothstep(0.3, 0.55, k) * (1.0 - smoothstep(0.6, 0.85, k));
+    return lerp(c, c * float3(0.8, 0.6, 0.42), ring * 0.6);
+}
+
 float4 main(PSInput i) : SV_Target0
 {
     g_px = i.pos.xy * sglow_px.xy;
@@ -350,7 +407,17 @@ float4 main(PSInput i) : SV_Target0
     float2 fw = max(abs(dx) + abs(dy), 1e-4);
     if (layer < 0)
         return float4(fogged(lit_by_fx(scorched(lit_colour(-1 - layer, L, lt), i.view), i.view), i.view), 1.0);
-    int hl = (int)round(hdmap[layer >> 2][layer & 3]) - 1;
+    /* hdmap: the ground pack's layer + 1 (0: none); a blast mark's copy: -(1 + the clean
+     * texture's layer + 256 x (its pack layer + 1)), drawn as that texture, burnt (burnt) */
+    float hv = hdmap[layer >> 2][layer & 3];
+    int mark = -1, hl = (int)round(hv) - 1;
+    if (hv < -0.5) {
+        int v = (int)round(-hv) - 1;
+        mark = layer;
+        layer = v & 255;
+        hl = (v >> 8) - 1;
+    }
+    float2 sq = i.uv - floor(i.uv / 64.0) * 64.0;
     if (hl >= 0) {                      /* the ground pack's: full colour, lit by the row's fit */
         /* the point in its square (texels), kept off the square's edges by half a texel of the
          * level read, so the filter never reaches round to the texture's far side */
@@ -369,12 +436,17 @@ float4 main(PSInput i) : SV_Target0
             float3 og_low = colours.SampleLevel(trilinear, float3(clamp(q, ho, 64.0 - ho) / 64.0, layer), lo).rgb;
             c = saturate(c + (og_low - hd_low) * near_edge);
         }
+        if (mark >= 0)
+            c = burnt(c, sq, mark, tpp, i.view);
         c = watered(lit_fit(c, L, lt), i.uv, layer, L, lt, tpp, i.view);
         return float4(fogged(lit_by_fx(scorched(c, i.view), i.view), i.view), 1.0);
     }
-    if (params.x < 0.5)
-        return float4(fogged(lit_by_fx(scorched(watered(lit_colour(colour_at(int2(floor(i.uv)), layer), L, lt), i.uv, layer, L, lt, tpp,
-                                                        i.view), i.view), i.view), i.view), 1.0);
+    if (params.x < 0.5) {
+        float3 c0 = lit_colour(colour_at(int2(floor(i.uv)), layer), L, lt);
+        if (mark >= 0)
+            c0 = burnt(c0, sq, mark, tpp, i.view);
+        return float4(fogged(lit_by_fx(scorched(watered(c0, i.uv, layer, L, lt, tpp, i.view), i.view), i.view), i.view), 1.0);
+    }
 
     float3 nearc = 0, farc = 0;
     float far_k = saturate(log2(max(tpp, 1e-4)) + 0.5);     /* 0 up to 0.7 texels a pixel, 1 from 1.4 */
@@ -391,6 +463,9 @@ float4 main(PSInput i) : SV_Target0
     }
     if (far_k > 0.0)
         farc = lit_fit(colours.SampleGrad(trilinear, float3(i.uv / 64.0, layer), dx / 64.0, dy / 64.0).rgb, L, lt);
-    float3 c = watered(lerp(nearc, farc, far_k), i.uv, layer, L, lt, tpp, i.view);
+    float3 c = lerp(nearc, farc, far_k);
+    if (mark >= 0)
+        c = burnt(c, sq, mark, tpp, i.view);
+    c = watered(c, i.uv, layer, L, lt, tpp, i.view);
     return float4(fogged(lit_by_fx(scorched(c, i.view), i.view), i.view), 1.0);
 }

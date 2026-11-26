@@ -1,7 +1,8 @@
 /* gpuobj.frag.hlsl -- GPU rendering's objects (port/video/gpuland.c, gpuobj.vert.hlsl): the
  * texel's colour number (the texture's own size, wrapping as the game's mappers do), see-through
  * where 0 when the texture is, through the game's light table and palette in full colour, the
- * light smooth between the table's rows (gpuland.frag.hlsl's lit_colour).
+ * light smooth between the table's rows (gpuland.frag.hlsl's lit_colour), shaded by the sun's
+ * shadows (the sun's depth map, as the ground's).
  * SDL_GPU's layout for fragment shaders: textures and samplers in space 2. */
 #ifdef __spirv__
 #define VK(x) [[vk::x]]
@@ -15,6 +16,14 @@ VK(binding(2, 2)) Texture2D<float4> pal : register(t2, space2);          /* 256 
 VK(binding(3, 2)) SamplerState s0 : register(s0, space2);
 VK(binding(4, 2)) SamplerState s1 : register(s1, space2);
 VK(binding(5, 2)) SamplerState s2 : register(s2, space2);
+VK(binding(6, 2)) Texture2D<float> shmap : register(t3, space2);           /* the sun's depth map (the shadows) */
+VK(binding(7, 2)) SamplerComparisonState shs : register(s3, space2);
+
+VK(binding(0, 3))
+cbuffer Shade : register(b0, space3) {
+    float4 sh0, sh1, sh2;   /* view space to the sun's depth map (u, v, depth) */
+    float4 shp;         /* on, the shade's strength, a texel (u), the depth's bias */
+};
 
 struct PSInput {
     float4 pos : SV_Position;
@@ -22,7 +31,28 @@ struct PSInput {
     VK(location(1)) float shade : TEXCOORD1;
     VK(location(2)) nointerpolation float2 sel : TEXCOORD2;
     VK(location(3)) nointerpolation float3 tex : TEXCOORD3;
+    VK(location(4)) float3 view : TEXCOORD4;
 };
+
+/* the sun's shadow (gpuland.frag.hlsl's sun_lit) */
+float sun_lit(float3 v)
+{
+    if (shp.x < 0.5)
+        return 1.0;
+    float4 q = float4(v, 1.0);
+    float2 uv = float2(dot(sh0, q), dot(sh1, q));
+    float d = dot(sh2, q) - shp.w;
+    float2 e = min(uv, 1.0 - uv);
+    float edge = saturate(min(e.x, e.y) * 20.0);
+    if (edge <= 0.0 || d >= 1.0)
+        return 1.0;
+    float lit = 0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+            lit += shmap.SampleCmpLevelZero(shs, uv + float2(x, y) * shp.z, d);
+    lit /= 9.0;
+    return 1.0 - shp.y * (1.0 - lit) * edge;
+}
 
 float3 lit_colour(int c, float L, int lt)
 {
@@ -44,5 +74,5 @@ float4 main(PSInput i) : SV_Target0
     int c = (int)round(otex.Load(int4(t, (int)round(i.sel.x), 0)) * 255.0);
     if (i.tex.z > 0.5 && c == 0)
         discard;
-    return float4(lit_colour(c, i.shade - 0.5, (int)round(i.sel.y)), 1.0);
+    return float4(lit_colour(c, i.shade - 0.5, (int)round(i.sel.y)) * sun_lit(i.view), 1.0);
 }

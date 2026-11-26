@@ -27,6 +27,7 @@ struct VSOutput {
     VK(location(1)) float shade : TEXCOORD1;
     VK(location(2)) nointerpolation float2 sel : TEXCOORD2;
     VK(location(3)) nointerpolation float3 tex : TEXCOORD3;
+    VK(location(4)) float3 view : TEXCOORD4;    /* the point in view space (the shadows) */
 };
 
 VSOutput main(VSInput i)
@@ -38,5 +39,6 @@ VSOutput main(VSInput i)
     o.shade = i.a.w;
     o.sel = i.b.zw;
     o.tex = i.c.xyz;
+    o.view = i.a.xyz;
     return o;
 }

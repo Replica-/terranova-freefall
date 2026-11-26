@@ -61,6 +61,9 @@
 #include "3d_c.h"
 
 #define DRAWOBJ_FILE "r:\\prj\\tn\\v109\\tn\\src\\tn\\drawobj.c"
+#ifndef TN_WATCOM_ABI
+#include "gpuland.h"                    /* port/video/gpuland.c: the shadows' casters */
+#endif
 #define FIX_POLY 26                      /* canvas table: fix-point polygon (c, n, vertex list) */
 
 #define D32(p, o) (*(long *)((uchar *)(p) + (o)))
@@ -762,20 +765,48 @@ void drawobj_29BE78(GameEntity *e, uchar *bm, fix scale, long shade)
     }
     y0++;
 #ifndef TN_WATCOM_ABI
+    /* the shadows (GPU rendering, port/video/gpuland.c): a plant's or rock's picture (not an effect's)
+     * casts one, from its picture stood upright where the game places it (the anchor at the entity,
+     * the picture's width the game's `scale` in squares, its height by the bitmap's proportions),
+     * turned side-on to the sun on the map (port_gl_sun_h), in the ground's view space (as above:
+     * the view's matrix, a height of a square 24 of its units) */
+    if (port_gl_capturing && port_s3d_on && e->cls != 6 && grd_canvas->gc.fill_type != 1 &&
+        (port_gl_sun_h[0] != 0 || port_gl_sun_h[1] != 0) && b->w > 0 && b->h > 0) {
+        float W = scale / 65536.0f, H = W * b->h / b->w, ax = 0.5f, ay = 1.0f, q[4][3];
+        float ey = (e->y - ff_view.y) / 65536.0f, ex = (e->x - ff_view.x) / 65536.0f, ez = e->z / 65536.0f * 24;
+        float ps = -port_gl_sun_h[1], pe = port_gl_sun_h[0];      /* across the sun's way (south, east) */
+        const fix *m = ff_view.m;
+        int k;
+        if (S16(bm, 0x10) != 0 || S16(bm, 0x12) != 0) {
+            ax = (float)S16(bm, 0x10) / b->w;
+            ay = (float)S16(bm, 0x12) / b->h;
+        }
+        for (k = 0; k < 4; k++) {
+            float across = (k == 0 || k == 3 ? -ax : 1 - ax) * W, up = (k < 2 ? -(1 - ay) : ay) * H * 24;
+            float s_ = ey + ps * across, e_ = ex + pe * across, h_ = ez + up;
+            q[k][0] = (s_ * m[0] + h_ * m[1] + e_ * m[2] + ff_view.mz[0]) / 65536.0f;
+            q[k][1] = (s_ * m[3] + h_ * m[4] + e_ * m[5] + ff_view.mz[1]) / 65536.0f;
+            q[k][2] = (s_ * m[6] + h_ * m[7] + e_ * m[8] + ff_view.mz[2]) / 65536.0f;
+        }
+        port_gl_caster(q);
+    }
     /* "Effects pack" (port/mods/effects.c): its picture see-through by its alpha (a translucent frame's
      * as the game's, without the light table) */
     if (port_s3d_on && port_fx_blit(b->bits, x0, y0, w, h, b->type == 5 && grd_canvas->gc.fill_type != 1 ?
                                     NULL : (const uchar *)clut)) {
+        port_gl_caster(NULL);
         if (restore == (long)planet_tab3b)
             grd_canvas->gc.fill_parm = restore;
         return;
     }
     /* GPU rendering (port/mods/effects.c): the card draws it, in full colour, filtered */
     if (port_s3d_on && b->type != 5 && port_gl_sprite(b, x0, y0, w, h, (const uchar *)clut)) {
+        port_gl_caster(NULL);
         if (restore == (long)planet_tab3b)
             grd_canvas->gc.fill_parm = restore;
         return;
     }
+    port_gl_caster(NULL);
 #endif
     if (b->type == 5) {
         if (ff_cam.probe != 0 && *ff_cam.probe_ptr == 0xFF) {
