@@ -199,6 +199,9 @@ if(WIN32)
   # 3D library's register calls name routines by their original address (port/core/regcall.c),
   # and Windows' random placement put our routines there too (P40)
   target_link_options(freefall PRIVATE -Wl,--image-base=0x400000,--disable-dynamicbase,--disable-reloc-section)
+  # 4 GB of address space on 64-bit Windows, not 2: the GPU renderer, RIFE and the packs come near
+  # 2 GB, and past it the graphics card's buffers could not be made (SDL crashed on the NULL)
+  target_link_options(freefall PRIVATE -Wl,--large-address-aware)
   target_link_libraries(freefall PRIVATE winmm)
 endif()
 

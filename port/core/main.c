@@ -49,6 +49,7 @@
  * Other arguments go to the game (e.g. -d, +8M, as for the DOS version).
  */
 #include <SDL3/SDL.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,6 +62,7 @@
 #include "videosmooth.h"
 #include <sys/stat.h>
 #ifdef _WIN32
+#include <windows.h>
 #include <direct.h>
 #include <fcntl.h>
 #endif
@@ -80,8 +82,44 @@ void port_lockstep_init(void);
  * they get a zeroed block of their own. */
 unsigned char port_low_mem[1 << 20];    /* see TN_LOWMEM in lg_types.h */
 
+/* SDL's own warnings and errors (the GPU backend's "Failed to map buffer pool!", a device lost ...)
+ * into tnfree.log: they went nowhere, and a crash after them had no reason in the log */
+static void sdl_log(void *ud, int category, SDL_LogPriority priority, const char *message)
+{
+    (void)ud;
+    if (priority >= SDL_LOG_PRIORITY_WARN)
+        port_log("SDL (%d, %s): %s\n", category, priority >= SDL_LOG_PRIORITY_ERROR ? "error" : "warning", message);
+}
+
+/* The program is large-address-aware (CMakeLists.txt): on 64-bit Windows it has 4 GB of address
+ * space, not 2 (the GPU renderer, RIFE and the packs come near 2 GB).  FREEFALL_MEM_HIGH=1
+ * (testing): every free part of the address space below 2 GB is reserved at the start, so the
+ * memory allocated after it (the game's heap, SDL's, the driver's) lies above 2 GB, where a
+ * pointer kept in a long is negative: a baseline run then shows any code that still compares or
+ * tests pointers as signed numbers */
 static void port_low_memory_init(void)
 {
+    SDL_SetLogOutputFunction(sdl_log, NULL);
+#ifdef _WIN32
+    const char *e = getenv("FREEFALL_MEM_HIGH");
+    MEMORY_BASIC_INFORMATION mb;
+    uintptr_t a = 0x10000;
+    unsigned long kept = 0;
+    if (!e || !*e || *e == '0')
+        return;
+    while (a < 0x80000000u && VirtualQuery((LPCVOID)a, &mb, sizeof mb)) {
+        uintptr_t end = (uintptr_t)mb.BaseAddress + mb.RegionSize;
+        if (mb.State == MEM_FREE) {
+            /* (a reservation starts on 64 KB, the allocation granularity: a free region after a
+             * DLL's last page need not) */
+            uintptr_t from = (a + 0xFFFF) & ~(uintptr_t)0xFFFF, top = end > 0x80000000u ? 0x80000000u : end;
+            if (from < top && VirtualAlloc((LPVOID)from, top - from, MEM_RESERVE, PAGE_NOACCESS))
+                kept += (unsigned long)((top - from) >> 20);
+        }
+        a = end;
+    }
+    port_log("FREEFALL_MEM_HIGH: %lu MB below 2 GB reserved; the memory made from now on lies above it\n", kept);
+#endif
 }
 
 static int count_code_ptrs(void)

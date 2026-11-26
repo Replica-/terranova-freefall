@@ -15,6 +15,7 @@
 #ifndef _WIN32
 #define _GNU_SOURCE                     /* REG_EIP & co. in ucontext.h */
 #endif
+#include <SDL3/SDL.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -166,12 +167,33 @@ const char *port_routine_at(const void *a, unsigned long *off)
     return n;
 }
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+/* how many words up from esp can be read, at most n: the stack's top can be nearer than n words,
+ * and reading past it faulted inside the crash handler, which then hung instead of ending */
+static int stack_words(uint32_t esp, int n)
+{
+#ifdef _WIN32
+    MEMORY_BASIC_INFORMATION mb;
+    uintptr_t end;
+    if (!VirtualQuery((LPCVOID)(uintptr_t)esp, &mb, sizeof mb) || mb.State != MEM_COMMIT)
+        return 0;
+    end = (uintptr_t)mb.BaseAddress + mb.RegionSize;
+    return (end - esp) / 4 < (uintptr_t)n ? (int)((end - esp) / 4) : n;
+#else
+    (void)esp;
+    return n;
+#endif
+}
+
 static void crash_report(const char *what, uint32_t eip, uint32_t esp)
 {
     static int done;
     const char *n;
     uintptr_t off, lo = (uintptr_t)-1, hi = 0;
-    int i, shown = 0;
+    int i, shown = 0, words = stack_words(esp, 2048);
 
     if (done++)
         return;
@@ -187,7 +209,7 @@ static void crash_report(const char *what, uint32_t eip, uint32_t esp)
     if (n)
         port_log(" in %s+0x%lX", n, (unsigned long)off);
     port_log("\nCalled from (routines found on the stack, nearest first):\n");
-    for (i = 0; i < 2048 && shown < 16; i++) {
+    for (i = 0; i < words && shown < 16; i++) {
         uint32_t v = ((const uint32_t *)(uintptr_t)esp)[i];
         if (v < lo || v > hi + 0x10000 || !(n = routine_at(v, &off)) || off == 0)
             continue;
@@ -248,6 +270,12 @@ static void crash_more(const CONTEXT *c)
         LocalFree(desc);
     } else
         port_log("Thread %lu\n", (unsigned long)GetCurrentThreadId());
+    {   /* SDL's last error on this thread (its GPU backend sets one, unlogged, before it returns
+         * the NULL a crash in SDL then reads through) */
+        const char *se = SDL_GetError();
+        if (se && *se)
+            port_log("SDL's last error on this thread: %s\n", se);
+    }
     port_log("eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX\n",
              (unsigned long)c->Eax, (unsigned long)c->Ebx, (unsigned long)c->Ecx, (unsigned long)c->Edx,
              (unsigned long)c->Esi, (unsigned long)c->Edi, (unsigned long)c->Ebp, (unsigned long)c->Esp);
