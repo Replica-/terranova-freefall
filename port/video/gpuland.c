@@ -326,7 +326,8 @@ void port_gl_view(const float m[9], const float mz[3], int fog, float start, flo
 }
 
 int port_shadows = 1;
-int port_ground_variety = 1;            /* "Ground variety" (screen_variety; FREEFALL_GROUND_VARIETY=bits
+int port_ground_variety = 1;
+int port_wet_ground = 1;                /* the rain wets the land (FREEFALL_WET=0 turns it off for testing) */            /* "Ground variety" (screen_variety; FREEFALL_GROUND_VARIETY=bits
                                          * 1 the colour's drift, 2 the grain, 4 the squares' turns) */
 
 /* a texture the ground's variety may turn in a square's middle: one that looks the same turned
@@ -2492,7 +2493,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     SDL_GPUDepthStencilTargetInfo dti;
     SDL_GPUTextureSamplerBinding sb[10];
     SDL_GPUBufferBinding bb;
-    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12 + 4];
+    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12 + 4 + 4];
     float sh_rows[12], sh_recv[16];     /* the shadows: the sun's view, the receivers' and their values */
     int sh_on = 0;
     static uint8_t hd_up[HD_UP][2 * PORT_HD_BYTES]; /* "Ground pack": the textures loaded for this picture,
@@ -3161,6 +3162,20 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
                 q[10] = bits & 2 ? 1.0f : 0.0f;
                 q[11] = bits & 4 ? 1.0f : 0.0f;
             }
+        }
+        {
+            static int env = -1;
+            if (env < 0) {
+                const char *e = SDL_getenv("FREEFALL_WET");
+                env = !e || *e != '0';
+            }
+            port_wet_ground = env;
+        }
+        if (c->wx_kind == 0 && port_wet_ground) {   /* the rain on the land (gpuland.frag.hlsl rained) */
+            float *q = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12 + 4;
+            q[0] = 1;
+            q[1] = c->wx_density;
+            q[2] = fmodf(c->wx_time, 3600.0f);
         }
         if (sh_on)                      /* the shadows: the receivers' view of the sun's map, its values */
             memcpy(look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4, sh_recv,

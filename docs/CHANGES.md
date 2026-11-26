@@ -2,6 +2,7 @@
 
 ## 1.0.0
 
+- **GPU rendering** in the rain: the land is wet. It darkens and deepens in colour, has a sheen of the grey sky when seen at a low angle, and collects dark puddles in patches fixed to the map, the sky mirrored in them at a low angle and the drops' rings spreading in them close by. Only the picture changes.
 - **Ground mod** relief: a ground pack can have normal maps (`Normals/<key>.png`), and the HD Ground pack now has them for all 280 of its pictures. With Ground variety on, the ground's stones and ridges catch the sun on the side facing it.
 - **Ground variety** (GPU rendering, Detail page, on by default): the ground's textures repeat less. The land's colour drifts a little over tens of squares (lighter, darker, warmer, cooler); close by it has a fine grain; and a texture that looks the same turned (grass, sand, rock, not a road or a shore) shows each square's own turned and shifted copy in the square's middle, so the same texture square after square no longer makes a grid. The squares' edges stay as the game draws them. Only the picture changes.
 - **Shadows**: a tree's, bush's or rock's shadow stays when it leaves the view: they are remembered where they stand (they never move), so a tree beside or behind you keeps its shadow in front of you instead of it popping in and out as you turn. One that is gone (burnt, destroyed) is forgotten when its place comes into view.
