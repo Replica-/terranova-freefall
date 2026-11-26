@@ -285,5 +285,11 @@ const uint16_t *port_gl_mask_any(void *capture, int row);
  * none */
 #define PORT_GL_MARK_A 253
 struct SDL_GPURenderState *port_gl_state(struct SDL_Renderer *r, float sx, float sy, float oy, float a);
+/* ... for view's picture (0 the main view, 1 .. 3 the side screens: their own, without the main
+ * view's water, clouds and reflections) */
+struct SDL_GPURenderState *port_gl_state_view(struct SDL_Renderer *r, int view, float sx, float sy, float oy, float a);
+/* the game's thread, before port_gl_begin: the view (its screen's slot, 0 .. 3) the capture is */
+extern int port_gl_next_view;
+int port_gl_sides(void);                /* the side screens drawn by the card too */
 
 #endif

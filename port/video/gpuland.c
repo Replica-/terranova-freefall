@@ -121,6 +121,7 @@ typedef struct {
     uint8_t (*base)[TEX_SIZE];          /* ... its texels (NULL ptr: not a copy) */
     int base_layer[TEX_MAX];            /* ... and its layer (-1: none) */
     float view_x, view_y;               /* the viewer on the map (squares east, south: the burns' grain) */
+    int view;                           /* the view it is (gl_views: 0 the main view, 1 .. 3 the side screens) */
     float sun[3], sun_k;                /* the shadows: toward the sun in view space, the shade's strength */
     float sun_h[2];                     /* ... its way on the map (south, east; a unit) */
     const uint8_t *slm;                 /* the sun's light on the land (port_gl_sunlight; NULL: none) */
@@ -197,8 +198,72 @@ typedef struct {
 } Capture;
 
 static Capture *cur;
-static float shim_v[PORT_GL_SHIMMERS][8];   /* the picture drawn's shimmering discs (for port_gl_state) */
-static int shim_n, shim_w, shim_h;
+/* The views the card draws (the main view, slot 0, and the side screens 1 .. 3: a target's camera,
+ * a drone's...): each its own targets, layers, picture and mixing state; the textures, buffers and
+ * caches the pictures are made from are shared.  The code below names the view being drawn's by
+ * these names (gv, set by port_gl_render and port_gl_state from the capture's or the caller's view) */
+#define GL_VIEWS 4
+typedef struct {
+    SDL_GPUTexture *color, *depth;      /* the picture's colour and depth targets */
+    SDL_GPUTexture *wx_tex, *obj_tex, *fx_tex;      /* its weather's, objects', effects' layers */
+    SDL_Texture *shown;                 /* the renderer's texture of its colour target */
+    int tw, th;
+    unsigned drawn_serial;              /* the capture it holds, and the palette it was drawn with */
+    uint32_t drawn_pal;
+    SDL_GPURenderState *mix;            /* its picture put into the screen (port_gl_state) */
+    SDL_GPUTexture *mix_for;
+    unsigned targets_gen, mix_gen;
+    float shim_v[PORT_GL_SHIMMERS][8];  /* its shimmering discs (for port_gl_state) */
+    int shim_n, shim_w, shim_h;
+    SDL_GPUBuffer *far_vbuf;            /* the far land kept on the card (port_gl_far_mesh): its points */
+    Uint32 far_vbuf_size;
+    unsigned far_gpu_gen;               /* ... the mesh they are (0: none) */
+    size_t far_gpu_n;
+} GlView;
+static GlView gl_views[GL_VIEWS];
+int port_gl_next_view;                  /* the view the next capture is (sharp3d.c: its screen's slot) */
+
+int port_gl_cur_view(void)
+{
+    return cur ? cur->view : 0;
+}
+
+/* the side screens drawn by the card too (FREEFALL_GL_SIDES=0: the game's, for testing) */
+int port_gl_sides(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = SDL_getenv("FREEFALL_GL_SIDES");
+        on = !e || *e != '0';
+    }
+    return on;
+}
+static GlView *gv = &gl_views[0];
+#define color (gv->color)
+#define depth (gv->depth)
+#define wx_tex (gv->wx_tex)
+#define obj_tex (gv->obj_tex)
+#define fx_tex (gv->fx_tex)
+#define shown (gv->shown)
+#define tw (gv->tw)
+#define th (gv->th)
+#define drawn_serial (gv->drawn_serial)
+#define drawn_pal (gv->drawn_pal)
+#define mix (gv->mix)
+#define mix_for (gv->mix_for)
+#define targets_gen (gv->targets_gen)
+#define mix_gen (gv->mix_gen)
+#define shim_v (gv->shim_v)
+#define shim_n (gv->shim_n)
+#define shim_w (gv->shim_w)
+#define shim_h (gv->shim_h)
+#define far_vbuf (gv->far_vbuf)
+#define far_vbuf_size (gv->far_vbuf_size)
+#define far_gpu_gen (gv->far_gpu_gen)
+#define far_gpu_n (gv->far_gpu_n)
+
+/* the view of the capture being made (gpufar.c keeps a far mesh for each) */
+int port_gl_cur_view(void);
 #define SKY_ROWS_MAX 2048               /* "True colour"'s clouds on the card (port_gl_sky): rows at most */
 static float grade[260];                /* the colour settings (port_gl_grade): 256 per channel, 4 a
                                          * float4, then the colour's strength */
@@ -244,6 +309,7 @@ void port_gl_begin(void **slot, const uint8_t *canvas, int W, int H, long half_w
         c->mask_n = c->mask ? n : 0;
     }
     c->canvas = canvas;
+    c->view = port_gl_next_view >= 0 && port_gl_next_view < GL_VIEWS ? port_gl_next_view : 0;
     port_gl_sh_base = canvas;
     c->W = W;
     c->H = H;
@@ -764,7 +830,7 @@ int port_gl_fx(const uint8_t *rgba, int w, int h, const void *key, float x0, flo
     f->cast = caster_on;
     if (caster_on) {
         memcpy(f->cw, caster_q, sizeof f->cw);
-        if (caster_q[7] > 0.5f)         /* (one that never moves: remembered) */
+        if (caster_q[7] > 0.5f && !c->view)    /* (one that never moves: remembered, from the main view) */
             cc_note(key, rgba, w, h, mirror, caster_q);
     }
     caster_on = 0;
@@ -871,7 +937,7 @@ static int tex_layer(Capture *c, const uint8_t *t);
 /* the far land kept on the card (port_gl_far_mesh): a few meshes, the newest published ones for
  * the pictures still to be drawn and one being made; gen 0 while it is made (the display's
  * thread copies only a published one, under far_lock) */
-#define FAR_SLOTS 3
+#define FAR_SLOTS 8                     /* (a mesh for each view, made and in use: two each and more) */
 static struct {
     PortGlFarVert *v;
     size_t n, cap;
@@ -1042,8 +1108,10 @@ void port_gl_end(void)
         for (; i < e; i++)
             rf[i] = rc[i] == cv[i] ? rf[i] : 0;
     }
-    cc_cast(c);                         /* the shadows: the casters remembered */
-    cc_frame++;
+    if (!c->view) {                     /* the shadows: the casters remembered (the main view's) */
+        cc_cast(c);
+        cc_frame++;
+    }
     c->serial = ++serial;
     port_gl_capturing = 0;
     cur = NULL;
@@ -1168,7 +1236,6 @@ int port_gl_working(void)
 
 static SDL_GPUGraphicsPipeline *pipe;
 static SDL_GPUGraphicsPipeline *wx_pipe;   /* the weather's particles (gpuwx shaders) */
-static SDL_GPUTexture *wx_tex;          /* ... their layer, the picture's size (premultiplied) */
 int port_gl_wx_on;                      /* the card draws the weather: the game's drops left out */
 static SDL_GPUGraphicsPipeline *sfx_pipe;  /* "Special FX" (gpusfx shaders), into the weather's layer */
 static SDL_GPUBuffer *sbuf;
@@ -1184,18 +1251,18 @@ static SDL_GPUTexture *slm_tex;         /* the sun's light on the land (port_gl_
 static unsigned slm_tex_gen;            /* ... the one it holds (0: none) */
 static SDL_GPUTexture *mtm_tex;         /* the ground's materials' map (port_gl_matmap), 512 square */
 static unsigned mtm_tex_gen;
-static SDL_GPUTexture *otex, *obj_tex;  /* ... their textures (256 x 256 slots), their layer */
+static SDL_GPUTexture *otex;           /* ... their textures (256 x 256 slots) */
 static SDL_GPUBuffer *obuf;
 static Uint32 obuf_size;
 static SDL_GPUGraphicsPipeline *fx_pipe;   /* the effects pack's pictures (gpufx shaders) */
-static SDL_GPUTexture *fx_pics, *fx_tex;   /* ... kept pictures (FX_DIM slots), their layer */
+static SDL_GPUTexture *fx_pics;        /* ... kept pictures (FX_DIM slots) */
 static SDL_GPUSampler *linclamp;
 static SDL_GPUBuffer *fxbuf;
 static Uint32 fxbuf_size;
 static const void *fx_key[FX_MAX];      /* the pictures in the slots, when each was last used */
 static unsigned fx_age[FX_MAX], fx_clock;
 static SDL_GPUSampler *point;
-static SDL_GPUTexture *texels, *ltabs, *paltex, *color, *depth;
+static SDL_GPUTexture *texels, *ltabs, *paltex;
 static SDL_GPUTexture *colours, *fits;  /* the textures in colour (mipmapped), the rows' fits */
 static SDL_GPUTexture *hdtex;           /* "Ground pack"'s textures (hdground.c: PORT_HD_SLOTS layers) */
 static SDL_GPUTexture *hdntex;          /* ... their normal maps (the same layers) */
@@ -1223,21 +1290,10 @@ static SDL_GPUTextureFormat depth_fmt;
 static int depth_read;                  /* the depth can be sampled ("Special FX": soft against the ground) */
 static SDL_GPUBuffer *vbuf;
 static Uint32 vbuf_size;
-static SDL_GPUBuffer *far_vbuf;         /* the far land kept on the card (port_gl_far_mesh): its points */
-static Uint32 far_vbuf_size;
-static unsigned far_gpu_gen;            /* ... the mesh they are (0: none) */
-static size_t far_gpu_n;
 static SDL_GPUTransferBuffer *tbuf;
 static Uint32 tbuf_size;
-static SDL_Texture *shown;
-static int tw, th;
-static unsigned drawn_serial;
-static uint32_t drawn_pal;              /* ... and the palette it was drawn with (its hash) */
 static int filter = 1;
-static SDL_GPURenderState *mix;         /* the ground put into the picture (port_gl_state) */
 static SDL_GPUShader *mix_sh;
-static SDL_GPUTexture *mix_for;         /* ... the colour target it was made with */
-static unsigned targets_gen, mix_gen;   /* the targets' generation (targets), the one mix has */
 
 /* GPU rendering cannot go on with this renderer: the game draws everything again (the weather's
  * drops, the effects) */
@@ -1286,20 +1342,40 @@ static void forget(void)
     vbuf = NULL;
     tbuf = NULL;
     vbuf_size = tbuf_size = 0;
-    far_vbuf = NULL;
-    far_vbuf_size = 0;
-    far_gpu_gen = 0;
     shown = NULL;
     tw = th = 0;
     drawn_serial = 0;
     mix = NULL;
     mix_sh = NULL;
     mix_for = NULL;
+    memset(gl_views, 0, sizeof gl_views);  /* (every view's: gone with the renderer) */
+    gv = &gl_views[0];
 }
 
 void port_gl_shutdown(void)
 {
     if (dev) {
+        int v;
+        for (v = 1; v < GL_VIEWS; v++) {    /* the side screens' views (the main view's below) */
+            gv = &gl_views[v];          /* (the names below are gv's) */
+            if (mix)
+                SDL_DestroyGPURenderState(mix);
+            if (shown)
+                SDL_DestroyTexture(shown);
+            if (color)
+                SDL_ReleaseGPUTexture(dev, color);
+            if (depth)
+                SDL_ReleaseGPUTexture(dev, depth);
+            if (wx_tex)
+                SDL_ReleaseGPUTexture(dev, wx_tex);
+            if (obj_tex)
+                SDL_ReleaseGPUTexture(dev, obj_tex);
+            if (fx_tex)
+                SDL_ReleaseGPUTexture(dev, fx_tex);
+            if (far_vbuf)
+                SDL_ReleaseGPUBuffer(dev, far_vbuf);
+        }
+        gv = &gl_views[0];
         if (mix)
             SDL_DestroyGPURenderState(mix);
         if (mix_sh)
@@ -2529,6 +2605,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
 
     if (!port_gl || broken || !c || c->W <= 0 || c->H <= 0)
         return NULL;
+    gv = &gl_views[c->view];
     if (r != g_r) {                     /* a new renderer: its device's things are gone with the old */
         forget();
         if (!setup(r)) {
@@ -3443,7 +3520,10 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
 const uint16_t *port_gl_mask(void *capture, int row)
 {
     const Capture *c = capture;
-    if (!port_gl || broken || !c || !c->mask || !shown || c->serial != drawn_serial || row < 0 || row >= c->H)
+    if (!c)
+        return NULL;
+    gv = &gl_views[c->view];            /* (its own view's picture) */
+    if (!port_gl || broken || !c->mask || !shown || c->serial != drawn_serial || row < 0 || row >= c->H)
         return NULL;
     return c->mask + (size_t)row * c->W;
 }
@@ -3458,7 +3538,15 @@ const uint16_t *port_gl_mask_any(void *capture, int row)
 
 SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy, float a)
 {
+    return port_gl_state_view(r, 0, sx, sy, oy, a);
+}
+
+SDL_GPURenderState *port_gl_state_view(SDL_Renderer *r, int view, float sx, float sy, float oy, float a)
+{
     float map[32 + 260 + 60 + PORT_GL_RINGS * 8 + 4 + PORT_GL_SHIMMERS * 8];
+    if (view < 0 || view >= GL_VIEWS)
+        return NULL;
+    gv = &gl_views[view];
     if (!port_gl || broken || r != g_r || !color || !wx_tex || !obj_tex || !fx_tex || !refl_tex || !sky_rows_tex)
         return NULL;
     /* a new picture size: made again with the new targets (by their generation, not the colour
@@ -3551,6 +3639,10 @@ SDL_GPURenderState *port_gl_state(SDL_Renderer *r, float sx, float sy, float oy,
         sh[2] = (float)shim_h;
         sh[3] = 0;
         memcpy(sh + 4, shim_v, sizeof shim_v);
+    }
+    if (view) {                         /* a side screen: none of the main view's water, clouds, reflections */
+        memset(map + 4, 0, 12 * sizeof(float));
+        memset(map + 32 + 260, 0, 60 * sizeof(float) + PORT_GL_RINGS * 8 * sizeof(float));
     }
     SDL_SetGPURenderStateFragmentUniforms(mix, 0, map, sizeof map);
     return mix;

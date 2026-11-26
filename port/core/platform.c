@@ -1488,15 +1488,20 @@ typedef struct {
 /* the GPU ground (gpuland.c): a view's picture made with its mark where the ground goes,
  * drawn with the card's ground put there; the picture's rows are the card picture's from row oy
  * of hg, h of them (all its rows: oy 0, h hg) */
-static void draw_keyed(SDL_Texture *t, const SDL_FRect *r, int keyed, int oy, int h, int hg)
+static void draw_keyed_view(SDL_Texture *t, const SDL_FRect *r, int keyed, int oy, int h, int hg, int view)
 {
-    SDL_GPURenderState *st = keyed && hg > 0 ? port_gl_state(renderer, 1.0f, (float)h / hg, (float)oy / hg,
-                                                            s3d_aa ? 254 / 255.0f : 1.0f) : NULL;
+    SDL_GPURenderState *st = keyed && hg > 0 ? port_gl_state_view(renderer, view, 1.0f, (float)h / hg, (float)oy / hg,
+                                                                 s3d_aa ? 254 / 255.0f : 1.0f) : NULL;
     if (st)
         SDL_SetGPURenderState(renderer, st);
     SDL_RenderTexture(renderer, t, NULL, r);
     if (st)
         SDL_SetGPURenderState(renderer, NULL);
+}
+
+static void draw_keyed(SDL_Texture *t, const SDL_FRect *r, int keyed, int oy, int h, int hg)
+{
+    draw_keyed_view(t, r, keyed, oy, h, hg, 0);
 }
 
 static int covered(int b, const int *x0, const int *x1, int n)
@@ -3268,6 +3273,12 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
      * then the window shows the one before, with its own) */
     if (port_gl == 1 && fs[0] && lay_mode != LAY_START)
         port_gl_render(renderer, fs[0]->gl, disp32);
+    if (port_gl == 1 && port_gl_sides() && lay_mode != LAY_START) {    /* ... and the side screens' (their own views) */
+        int v;
+        for (v = 1; v < PORT_S3D_SLOTS; v++)
+            if (fs[v] && fs[v]->gl)
+                port_gl_render(renderer, fs[v]->gl, disp32);
+    }
     pt_stop(PT_GL);
     ck.on = 0;
     if (!n)
@@ -3358,7 +3369,7 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
          * shows more), with the pointer where it was: the texture holds it already */
         if (f->scr && !paused && f->serial == s3d_made[i].serial && cx0 == s3d_made[i].cx0 && cy0 == s3d_made[i].cy0 &&
             cx1 == s3d_made[i].cx1 && cy1 == s3d_made[i].cy1 && disp32_serial == s3d_made[i].pal &&
-            s3d_keyed[i] == (i == 0 && port_gl == 1 && gl_mask(f->gl, 0) != NULL) && (i || s3d_split == split))
+            s3d_keyed[i] == ((i == 0 || port_gl_sides()) && port_gl == 1 && gl_mask(f->gl, 0) != NULL) && (i || s3d_split == split))
             goto draw;
         if (!SDL_LockTexture(s3d_tex[i], NULL, &pixels, &tpitch))
             continue;
@@ -3394,7 +3405,7 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
             c.cy0 = cy0;
             c.cx1 = cx1;
             c.cy1 = cy1;
-            c.glm = i == 0 && port_gl == 1 ? gl_mask(f->gl, f->ey * ky) : NULL;
+            c.glm = (i == 0 || port_gl_sides()) && port_gl == 1 ? gl_mask(f->gl, f->ey * ky) : NULL;
             c.hud = hpix;
             c.hpitch = hpitch;
             s3d_keyed[i] = c.glm != NULL;
@@ -3444,10 +3455,10 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
         } else if (f->mx) {             /* (mouselook's margin, not shown) */
             SDL_Rect clip = { (int)r.x + f->mx, (int)r.y, (int)r.w - 2 * f->mx, (int)r.h };
             SDL_SetRenderClipRect(renderer, &clip);
-            draw_keyed(s3d_tex[i], &r, s3d_keyed[i], f->ey * ky, f->h * ky, (f->h + 2 * f->ey) * ky);
+            draw_keyed_view(s3d_tex[i], &r, s3d_keyed[i], f->ey * ky, f->h * ky, (f->h + 2 * f->ey) * ky, i);
             SDL_SetRenderClipRect(renderer, NULL);
         } else
-            draw_keyed(s3d_tex[i], &r, s3d_keyed[i], f->ey * ky, f->h * ky, (f->h + 2 * f->ey) * ky);
+            draw_keyed_view(s3d_tex[i], &r, s3d_keyed[i], f->ey * ky, f->h * ky, (f->h + 2 * f->ey) * ky, i);
         pt_stop(PT_KEYED);
     }
     SDL_SetRenderTarget(renderer, NULL);

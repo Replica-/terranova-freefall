@@ -141,7 +141,7 @@ static void far_square(long gx, long gy, long s, long r)
  * (it comes and goes) is listed and drawn each picture as before. */
 #define FAR_BLASTS 4096
 #define FAR_SKIRT 48.0f                 /* the skirts' depth a square of the step (height units) */
-static struct {
+typedef struct {
     struct {
         long cx, cy, band0, band_end, band[6][3], bv, storm, ntex;
         const void *tex0, *haze, *ltab, *map;
@@ -151,7 +151,10 @@ static struct {
     uchar tused[64], lused[16];
     long blast[FAR_BLASTS][2];
     int nblast;
-} fk;
+} FarKept;
+static FarKept fks[4];                  /* each view's (gpuland.c: the main view, the side screens) */
+int port_gl_cur_view(void);
+#define fk (fks[port_gl_cur_view() & 3])
 
 static int far_kept(void)
 {

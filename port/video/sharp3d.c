@@ -1039,10 +1039,14 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
             port_s3d_targ_rec = 1;
         }
         port_tc_gl = NULL;
-        if (!slot && !mirror)           /* the GPU ground: the terrain's polygons caught (gpuland.c) */
+        if (!mirror && (!slot || port_gl_sides())) {  /* the GPU ground: the terrain's polygons caught (gpuland.c),
+                                                 * the side screens' (a target's camera...) as their own views */
+            port_gl_next_view = slot;
             port_gl_begin(&f->gl, big.bm.bits, W, (h + 2 * ey) * ky, hc.half_w, hc.half_h,
                           (float)port_sharp3d / canvas_k());
-        if (port_gl_capturing)          /* ... and True colour's clouds (truecol.c) */
+            port_gl_next_view = 0;
+        }
+        if (port_gl_capturing && !slot) /* ... and True colour's clouds (truecol.c: the main view's) */
             port_tc_gl = f->gl;
         ffpipe_29EDB4(&v, &hc);
         if (port_gl_capturing)
