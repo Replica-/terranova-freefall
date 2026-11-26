@@ -1177,6 +1177,7 @@ static SDL_GPUSampler *point;
 static SDL_GPUTexture *texels, *ltabs, *paltex, *color, *depth;
 static SDL_GPUTexture *colours, *fits;  /* the textures in colour (mipmapped), the rows' fits */
 static SDL_GPUTexture *hdtex;           /* "Ground pack"'s textures (hdground.c: PORT_HD_SLOTS layers) */
+static SDL_GPUTexture *hdntex;          /* ... their normal maps (the same layers) */
 static SDL_GPUTexture *skytex;          /* the water's sky: the clouds in colour by shade, mipmapped (SKY_BYTES) */
 static uint32_t sky_key;                /* ... what it was made from (0: not made) */
 #define RF_W 4096                       /* the water's reflections (port_gl_refl): a canvas's at most */
@@ -1252,7 +1253,7 @@ static void forget(void)
     fx_ready = 0;
     port_gl_ok = 0;
     point = trilin = NULL;
-    texels = ltabs = paltex = color = depth = colours = fits = hdtex = skytex = refl_tex = NULL;
+    texels = ltabs = paltex = color = depth = colours = fits = hdtex = hdntex = skytex = refl_tex = NULL;
     sky_rows_tex = sky_soft_tex = ws_tex = grid_tex = NULL;
     ws_tex_gen = 0;
     sky_soft_key = 0;
@@ -1332,6 +1333,8 @@ void port_gl_shutdown(void)
             SDL_ReleaseGPUTexture(dev, fits);
         if (hdtex)
             SDL_ReleaseGPUTexture(dev, hdtex);
+        if (hdntex)
+            SDL_ReleaseGPUTexture(dev, hdntex);
         if (skytex)
             SDL_ReleaseGPUTexture(dev, skytex);
         if (refl_tex)
@@ -1417,7 +1420,7 @@ static int setup(SDL_Renderer *r)
     si.code = gpuland_dxil;
     si.code_size = gpuland_dxil_len;
     si.stage = SDL_GPU_SHADERSTAGE_FRAGMENT;
-    si.num_samplers = 9;
+    si.num_samplers = 10;
     si.num_uniform_buffers = 1;
     fs = SDL_CreateGPUShader(dev, &si);
     if (!vs || !fs) {
@@ -1808,6 +1811,8 @@ static int setup(SDL_Renderer *r)
                      PORT_HD_DIM, PORT_HD_DIM, PORT_HD_SLOTS, PORT_HD_MIPS);
     if (!hdtex)
         port_log("GPU ground: no room for a ground pack's textures (%s)\n", SDL_GetError());
+    hdntex = hdtex ? make_tex(SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, SDL_GPU_TEXTUREUSAGE_SAMPLER,
+                              PORT_HD_DIM, PORT_HD_DIM, PORT_HD_SLOTS, PORT_HD_MIPS) : NULL;
     if (!point || !trilin || !texels || !ltabs || !paltex || !colours || !fits || !skytex || !refl_tex || !sky_rows_tex ||
         !sky_soft_tex || !ws_tex || !grid_tex) {
         port_log("GPU ground: textures not made (%s), off\n", SDL_GetError());
@@ -2485,12 +2490,13 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     SDL_GPURenderPass *rp;
     SDL_GPUColorTargetInfo cti;
     SDL_GPUDepthStencilTargetInfo dti;
-    SDL_GPUTextureSamplerBinding sb[9];
+    SDL_GPUTextureSamplerBinding sb[10];
     SDL_GPUBufferBinding bb;
-    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12];
+    float cam[8], look[28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8 + 12 + 4];
     float sh_rows[12], sh_recv[16];     /* the shadows: the sun's view, the receivers' and their values */
     int sh_on = 0;
-    static uint8_t hd_up[HD_UP][PORT_HD_BYTES];     /* "Ground pack": the textures loaded for this picture */
+    static uint8_t hd_up[HD_UP][2 * PORT_HD_BYTES]; /* "Ground pack": the textures loaded for this picture,
+                                                     * each its picture then its normals */
     int hd[TEX_MAX], hd_layer[HD_UP], nup = 0;
     int i;
 
@@ -2537,7 +2543,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     fxbytes = fx_prepare(c);
     sbytes = (Uint32)(c->snv * sizeof(PortGlSfxVert));
     tbytes = (Uint32)c->ntex * (TEX_SIZE + MIP_BYTES) + (Uint32)c->nlt * (LT_SIZE + FIT_BYTES) + 1024 + vbytes +
-             (Uint32)c->opool_used + obytes + fxbytes + sbytes + (Uint32)nup * PORT_HD_BYTES;
+             (Uint32)c->opool_used + obytes + fxbytes + sbytes + (Uint32)nup * 2 * PORT_HD_BYTES;
     if ((c->water || c->wg_on) && c->sky.clouds) {  /* the water's sky: made again when its clouds or colours
                                                      * change */
         uint32_t h = 2166136261u;
@@ -2753,8 +2759,9 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     fx_fill(c, m + ooff + c->opool_used + obytes);
     memcpy(m + ooff + c->opool_used + obytes + fxbytes, c->sv, sbytes);
     for (i = 0; i < nup; i++)           /* the ground pack's textures loaded */
-        memcpy(m + ooff + c->opool_used + obytes + fxbytes + sbytes + (size_t)i * PORT_HD_BYTES, hd_up[i], PORT_HD_BYTES);
-    skyoff = ooff + (Uint32)c->opool_used + obytes + fxbytes + sbytes + (Uint32)nup * PORT_HD_BYTES;
+        memcpy(m + ooff + c->opool_used + obytes + fxbytes + sbytes + (size_t)i * 2 * PORT_HD_BYTES, hd_up[i],
+               2 * PORT_HD_BYTES);
+    skyoff = ooff + (Uint32)c->opool_used + obytes + fxbytes + sbytes + (Uint32)nup * 2 * PORT_HD_BYTES;
     if (sky_new)                        /* the water's sky: each shade's clouds in colour, mipmapped */
         make_sky(m + skyoff, &c->sky, pal);
     rfoff = skyoff + (sky_new ? SKY_BYTES : 0);
@@ -2884,20 +2891,22 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         SDL_UploadToGPUTexture(cp, &src, &dst, false);
     }
     for (i = 0; i < nup; i++) {         /* the ground pack's textures loaded, their mipmaps */
-        Uint32 o = ooff + (Uint32)c->opool_used + obytes + fxbytes + sbytes + (Uint32)i * PORT_HD_BYTES;
-        int lv, n;
-        for (lv = 0, n = PORT_HD_DIM; lv < PORT_HD_MIPS; lv++, n /= 2) {
-            SDL_GPUTextureTransferInfo src = { tbuf, o, (Uint32)n, (Uint32)n };
-            SDL_GPUTextureRegion dst;
-            SDL_zero(dst);
-            dst.texture = hdtex;
-            dst.mip_level = (Uint32)lv;
-            dst.layer = (Uint32)hd_layer[i];
-            dst.w = dst.h = (Uint32)n;
-            dst.d = 1;
-            SDL_UploadToGPUTexture(cp, &src, &dst, false);
-            o += (Uint32)n * n * 4;
-        }
+        Uint32 o = ooff + (Uint32)c->opool_used + obytes + fxbytes + sbytes + (Uint32)i * 2 * PORT_HD_BYTES;
+        int lv, n, k;
+        for (k = 0; k < 2; k++)         /* (its picture, then its normals) */
+            for (lv = 0, n = PORT_HD_DIM; lv < PORT_HD_MIPS; lv++, n /= 2) {
+                SDL_GPUTextureTransferInfo src = { tbuf, o, (Uint32)n, (Uint32)n };
+                SDL_GPUTextureRegion dst;
+                SDL_zero(dst);
+                dst.texture = k ? hdntex : hdtex;
+                dst.mip_level = (Uint32)lv;
+                dst.layer = (Uint32)hd_layer[i];
+                dst.w = dst.h = (Uint32)n;
+                dst.d = 1;
+                if (dst.texture)
+                    SDL_UploadToGPUTexture(cp, &src, &dst, false);
+                o += (Uint32)n * n * 4;
+            }
     }
     if (sky_new) {
         Uint32 o = skyoff;
@@ -3115,7 +3124,7 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
             float *q = look + 28 + 8 * PORT_GL_LIGHTS + 8 * PORT_GL_SCORCH + TEX_MAX + 56 + PORT_GL_GLOW + 4 + 16 + 8;
             if (bits < 0) {
                 const char *e = SDL_getenv("FREEFALL_GROUND_VARIETY");
-                bits = e ? SDL_atoi(e) : 7;
+                bits = e ? SDL_atoi(e) : 15;   /* (8: the ground pack's relief, its normal maps) */
             }
             if (port_ground_variety && bits) {
                 uint32_t *u = (uint32_t *)q;
@@ -3131,6 +3140,21 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
                     }
                     if (uval[slot])
                         u[i >> 5] |= 1u << (i & 31);
+                }
+                if (bits & 8 && c->sun_on && hdntex) {  /* the ground pack's relief: the sun on the map
+                                                         * (east, up, south: the view's inverse, a height
+                                                         * of a square 24 of its units) */
+                    float w[3], n;
+                    w[0] = look[20] * c->sun[0] + look[21] * c->sun[1] + look[22] * c->sun[2];        /* east */
+                    w[1] = (look[16] * c->sun[0] + look[17] * c->sun[1] + look[18] * c->sun[2]) / 24;  /* up */
+                    w[2] = look[12] * c->sun[0] + look[13] * c->sun[1] + look[14] * c->sun[2];        /* south */
+                    n = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+                    if (n > 1e-6f && w[1] > 0) {
+                        q[12] = w[0] / n;
+                        q[13] = w[1] / n;
+                        q[14] = w[2] / n;
+                        q[15] = 0.7f;   /* (its strength) */
+                    }
                 }
                 q[8] = 1;
                 q[9] = bits & 1 ? 1.0f : 0.0f;
@@ -3227,7 +3251,9 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         sb[7].sampler = shcmp ? shcmp : point;
         sb[8].texture = slm_tex ? slm_tex : paltex;    /* the sun's light on the land */
         sb[8].sampler = linclamp ? linclamp : point;
-        SDL_BindGPUFragmentSamplers(rp, 0, sb, 9);
+        sb[9].texture = hdntex ? hdntex : (hdtex ? hdtex : colours);    /* the ground pack's normals */
+        sb[9].sampler = trilin;
+        SDL_BindGPUFragmentSamplers(rp, 0, sb, 10);
         SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof vu);
         SDL_PushGPUFragmentUniformData(cmd, 0, look, sizeof look);
         if (c->nv)

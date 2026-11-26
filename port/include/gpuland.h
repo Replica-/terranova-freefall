@@ -240,7 +240,8 @@ enum { SFX_K_GLOW, SFX_K_FIRE, SFX_K_SMOKE, SFX_K_SPARK, SFX_K_RING, SFX_K_BEAM,
 extern char port_ground_pack[64];       /* a mod's name (its Ground folder), "" = off */
 void port_hd_frame(void);               /* a new picture drawn */
 void port_hd_forget(void);              /* the card's layers are gone */
-int port_hd_slot(const void *from, uint8_t *buf, int *loaded);     /* from: the game's texture */
+int port_hd_slot(const void *from, uint8_t *buf, int *loaded);     /* from: the game's texture; buf: 2 x
+                                                                     * PORT_HD_BYTES, its picture then its normals */
 int port_gl_sfx_ready(void);            /* the card draws them (their pipeline made, a capture on) */
 PortGlSfxVert *port_gl_sfx_alloc(int n);    /* n more vertices of the frame's (NULL: no room) */
 void port_gl_sfx_light(const float v[3], float radius, const float rgb[3]);    /* a light on the ground

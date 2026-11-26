@@ -50,6 +50,8 @@ VK(binding(15, 2)) SamplerComparisonState shs : register(s7, space2);
 VK(binding(16, 2)) Texture2D<float2> slmap : register(t8, space2);          /* the sun's light on the land: its angle,
                                                                           * the sun seen (the hills' shadows) */
 VK(binding(17, 2)) SamplerState slms : register(s8, space2);
+VK(binding(18, 2)) Texture2DArray<float4> hdn : register(t9, space2);     /* the ground pack's normal maps */
+VK(binding(19, 2)) SamplerState hdns : register(s9, space2);
 
 VK(binding(0, 3))
 cbuffer Look : register(b0, space3) {
@@ -83,6 +85,7 @@ cbuffer Look : register(b0, space3) {
     float4 slv;         /* ... the viewer on the map (south, east, squares) */
     uint4 uni[2];       /* the ground's variety: each texture's content the same all over (bit l) */
     float4 var;         /* ... on, the colour's drift, the grain close by, the squares' turns (0..1) */
+    float4 rel;         /* the ground pack's relief: the sun on the map (east, up, south), its strength (0: none) */
 };
 
 static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
@@ -491,6 +494,29 @@ float2 map_cell(float3 view, float2 q)
     return floor(float2(w.y, w.x) - (q - 32.0) / 64.0);    /* (the square's middle, then its corner) */
 }
 
+/* a direction in the texture (u right, v down) back to the square's (rot_d's inverse) */
+float2 rot_d_inv(float2 g, int r)
+{
+    if (r & 2)
+        g = -g;
+    if (r & 1)
+        g = float2(g.y, -g.x);
+    if (r & 4)
+        g.x = -g.x;
+    return g;
+}
+
+/* the ground pack's relief: its normal map's light against flat ground's, from the sun on the map
+ * (rel.xyz: east, up, south); its normal OpenGL's (green up the picture: v down, so south -g).
+ * r: the turn the texel was read with (0: none) */
+float relief(float4 nm, int r)
+{
+    float3 n = nm.xyz * 2.0 - 1.0;
+    float2 t = rot_d_inv(float2(n.x, -n.y), r);         /* (u, v) in the square: east, south */
+    float3 m = normalize(float3(t.x, max(n.z, 0.05), t.y));     /* east, up, south */
+    return saturate(dot(m, rel.xyz)) / max(rel.y, 0.15);
+}
+
 int square_turn(float2 cell)
 {
     return 1 + (int)(hash2(int2(cell) + int2(311, 977)) * 6.999);   /* (1 .. 7: never the same) */
@@ -542,12 +568,17 @@ float4 main(PSInput i) : SV_Target0
         float3 c = hd.SampleGrad(hds, float3(clamp(q, 0.125, 63.875) / 64.0, hl), dx / 64.0, dy / 64.0).rgb;
         float2 mcell = map_cell(i.view, q);
         float ts = turn_share(q, mcell, layer);
+        float rl = rel.w > 0.0 ? relief(hdn.SampleGrad(hdns, float3(clamp(q, 0.125, 63.875) / 64.0, hl), dx / 64.0, dy / 64.0), 0) : 1.0;
         if (ts > 0.0) {                 /* (the square's turned copy in its middle) */
             int r = square_turn(mcell);
-            float3 t = hd.SampleGrad(hds, float3((rot_uv(q, r) + square_shift(mcell)) / 64.0, hl), rot_d(dx, r) / 64.0,
-                                     rot_d(dy, r) / 64.0).rgb;
+            float3 tq = float3((rot_uv(q, r) + square_shift(mcell)) / 64.0, hl);
+            float3 t = hd.SampleGrad(hds, tq, rot_d(dx, r) / 64.0, rot_d(dy, r) / 64.0).rgb;
             c = lerp(c, t, ts);
+            if (rel.w > 0.0)
+                rl = lerp(rl, relief(hdn.SampleGrad(hdns, tq, rot_d(dx, r) / 64.0, rot_d(dy, r) / 64.0), r), ts);
         }
+        if (rel.w > 0.0)                /* (where the sun is seen; the shade's light comes from all round) */
+            c *= lerp(1.0, clamp(rl, 0.45, 1.6), rel.w * g_sun);
         /* near the square's edge the pack's colours at large scale put back to the game's
          * texture's (whose edges meet their neighbours'), its detail kept: no seam between squares */
         float2 e = min(q, 64.0 - q);

@@ -122,16 +122,16 @@ void port_hd_planet_pal(const uint8_t *pal)
         port_log("Ground mod: %d of the planet's %d textures written to %s\n", nd, nclean, dir);
 }
 
-/* the pack's picture of key, 256 x 256 RGBA and its mipmaps down to 1 x 1 into d (PORT_HD_BYTES):
- * 0 when it has none */
-static int load(uint64_t key, uint8_t *d)
+/* a picture of the pack's (its folder kind: "Ground", "Normals") of key, 256 x 256 RGBA (each box
+ * of its pixels' mean) and its mipmaps down to 1 x 1 into d (PORT_HD_BYTES): 0 when it has none */
+static int load_pic(const char *kind, uint64_t key, uint8_t *d)
 {
     char dir[1100], path[1300];
     unsigned char *file, *px;
     size_t len;
     int w, h, n, x, y, k, s;
 
-    port_pack_dir("Ground", port_ground_pack, dir, sizeof dir);
+    port_pack_dir(kind, port_ground_pack, dir, sizeof dir);
     snprintf(path, sizeof path, "%s/%016llx.png", dir, (unsigned long long)key);
     if (!(file = port_mod_load(path, &len)))
         return 0;
@@ -169,6 +169,22 @@ static int load(uint64_t key, uint8_t *d)
                     o[((size_t)y * hs + x) * 4 + k] = (uint8_t)((a[0] + a[4] + a[s * 4] + a[s * 4 + 4] + 2) / 4);
                 }
         d = o;
+    }
+    return 1;
+}
+
+/* the pack's picture of key into d, and its normal map (Normals/<key>.png, OpenGL's: green up the
+ * picture; DeepBump's, tools/hdground.py) after it at d + PORT_HD_BYTES, flat when it has none:
+ * 0 when it has no picture */
+static int load(uint64_t key, uint8_t *d)
+{
+    uint8_t *dn = d + PORT_HD_BYTES;
+    if (!load_pic("Ground", key, d))
+        return 0;
+    if (!load_pic("Normals", key, dn)) {
+        size_t i;
+        for (i = 0; i < PORT_HD_BYTES; i += 4)
+            dn[i] = 128, dn[i + 1] = 128, dn[i + 2] = 255, dn[i + 3] = 255;
     }
     return 1;
 }

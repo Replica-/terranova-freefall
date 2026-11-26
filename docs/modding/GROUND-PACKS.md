@@ -16,6 +16,10 @@ Pick it under **Ground mod** on the Mods page, or pick a **Mod set** that has on
 - In the rain the game's ground gets wet specks; a pack's texture is drawn without them.
 - Only the textures in view are on the graphics card, up to 128 at a time. Up to 4 new ones are loaded per frame, so a new area can show the game's textures for a frame or two first.
 
+## Relief (normal maps)
+
+A pack can also have a `Normals` folder beside `Ground`, with a normal map for each picture under the same `<key>.png` (OpenGL's convention: red to the right, green up the picture, any size). With "Ground variety" on and the sun out, the ground's fine relief is lit by the map's sun: stones and ridges catch the light on the side facing it. A picture without one is drawn flat as before. `tools/hdground_normals.py <Ground> <Normals>` makes them with DeepBump (each picture tiled 3 x 3 so they tile seamlessly; about 1.5 s a picture on the processor).
+
 ## Making a pack
 
 1. Get the game's textures. Run the game with `FREEFALL_GROUND_DUMP=<folder>`, and each time a planet loads, all of its ground textures are written to that folder as `<key>.png` (64 × 64). Starting each mission once collects every planet's.
