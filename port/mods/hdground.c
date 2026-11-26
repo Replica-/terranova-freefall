@@ -85,9 +85,17 @@ void port_hd_planet(uint8_t *const *t, long n)
 
 /* planet.c, the game's thread: the planet's palette set (pal: the whole palette, 256 RGB): its
  * textures' keys; their pictures written out with FREEFALL_GROUND_DUMP */
+static uint8_t planet_rgb[256][3];      /* the planet's colours (port_hd_planet_pal), for gpufar.c's materials */
+static int planet_rgb_ok;
+
+const uint8_t *port_planet_rgb(void)
+{
+    return planet_rgb_ok ? &planet_rgb[0][0] : NULL;
+}
+
 void port_hd_planet_pal(const uint8_t *pal)
 {
-    uint8_t rgb[256][3];
+    uint8_t (*rgb)[3] = planet_rgb;
     int i, j, k, big = 0, nd = 0;
     const char *dir = dump_dir();
     for (i = 0; i < 768; i++)
@@ -95,6 +103,7 @@ void port_hd_planet_pal(const uint8_t *pal)
     for (i = 0; i < 256; i++)           /* (the palette's 6 bits a colour, or 8) */
         for (k = 0; k < 3; k++)
             rgb[i][k] = big ? pal[i * 3 + k] : (uint8_t)(pal[i * 3 + k] * 255 / 63);
+    planet_rgb_ok = 1;
     for (i = 0; i < nclean; i++) {
         uint64_t h = 1469598103934665603ull;
         int cycling = 0;

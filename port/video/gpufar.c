@@ -428,6 +428,92 @@ static void sun_lightmap(const float L[3])
              (double)(clock() - t0) * 1000.0 / CLOCKS_PER_SEC);
 }
 
+
+/* The ground's materials (gpuland.frag.hlsl: how the land takes the rain and the sun): each square's
+ * by its texture's colours in the planet's palette (hdground.c port_planet_rgb): a pad's yellow and
+ * black stripes; blue or teal (water); green (grass); pale grey or bluish (snow, ice); yellow to
+ * orange (sand); light, grey and smooth (concrete); grey (rock); brown, busy (rock) or not (soil).
+ * Sorted by eye on missions 4 and 9's 119 textures.  A map of the squares, read with its squares
+ * blended (the material changes over a square, not at a texture's edge: per texture, neighbouring
+ * textures of two kinds made straight edges in the wet), made once a map */
+static const uint8_t MAT_PARAMS[7][4] = {      /* wet colour, gloss, puddles, dry glint (x 255) */
+    { 179, 77, 255, 5 },                /* soil */
+    { 219, 46, 77, 5 },                 /* grass */
+    { 194, 140, 102, 18 },              /* rock */
+    { 163, 56, 153, 5 },                /* sand */
+    { 240, 102, 38, 77 },               /* snow, ice */
+    { 209, 166, 255, 41 },              /* concrete, metal */
+    { 255, 0, 0, 0 },                   /* water (the water's own) */
+};
+static uint8_t mtm[0x200 * 0x200 * 4];
+static unsigned mtm_gen, mtm_key;
+const uint8_t *port_planet_rgb(void);   /* hdground.c */
+
+static int tex_material(const uint8_t *t, const uint8_t *rgb)
+{
+    double m[3] = { 0, 0, 0 }, var = 0, mx, mn, sat, lum;
+    int i, yel = 0, dark = 0;
+    for (i = 0; i < 4096; i++) {
+        const uint8_t *c = rgb + t[i] * 3;
+        m[0] += c[0], m[1] += c[1], m[2] += c[2];
+        yel += c[0] > 170 && c[1] > 140 && c[2] < 90;
+        dark += c[0] + c[1] + c[2] < 120;
+    }
+    for (i = 0; i < 3; i++)
+        m[i] /= 4096;
+    lum = (m[0] + m[1] + m[2]) / 3;
+    for (i = 0; i < 4096; i++) {
+        const uint8_t *c = rgb + t[i] * 3;
+        double l = (c[0] + c[1] + c[2]) / 3.0 - lum;
+        var += l * l / 4096;
+    }
+    mx = m[0] > m[1] ? (m[0] > m[2] ? m[0] : m[2]) : (m[1] > m[2] ? m[1] : m[2]);
+    mn = m[0] < m[1] ? (m[0] < m[2] ? m[0] : m[2]) : (m[1] < m[2] ? m[1] : m[2]);
+    sat = mx > 0 ? (mx - mn) / mx : 0;
+    if (yel > 4096 / 25 && dark > 4096 / 25)
+        return 5;
+    if ((m[2] > m[0] * 1.3 && sat > 0.3) || (m[1] > m[0] * 1.3 && m[2] > m[0] * 1.3))
+        return 6;
+    if (m[1] > m[0] * 1.08 && m[1] > m[2] * 1.15 && sat > 0.2)
+        return 1;
+    if (lum > 170 && (sat < 0.2 || (m[2] >= m[0] && sat < 0.35)))
+        return 4;
+    if (m[0] > m[2] * 1.3 && m[1] > m[2] * 1.1 && sat > 0.3 && lum > 110)
+        return 3;
+    if (sat < 0.12 && lum > 120 && sqrt(var) < 14)
+        return 5;
+    if (sat < 0.18)
+        return 2;
+    return sqrt(var) > 30 ? 2 : 0;
+}
+
+static int ground_materials(void)
+{
+    const uint8_t *rgb = port_planet_rgb();
+    int cls[0x40], t;
+    long x, y;
+    unsigned key;
+    if (!rgb)
+        return 0;
+    key = port_map_gen() * 2654435761u ^ (unsigned)(uintptr_t)rgb[300] * 7919u ^ rgb[301];
+    if (mtm_gen && key == mtm_key)
+        return 1;
+    mtm_key = key;
+    for (t = 0; t < 0x40; t++)
+        cls[t] = t < planet_tex_count && planet_tex[t] ? tex_material(planet_tex[t], rgb) : 0;
+    for (y = 0; y < 0x200; y++)
+        for (x = 0; x < 0x200; x++) {
+            const uchar *c = far_cell(x, y);
+            int k = cls[*c & 0x3F];
+            if (port_hz_water((uchar *)c))
+                k = 6;
+            memcpy(mtm + (y * 0x200 + x) * 4, MAT_PARAMS[k], 4);
+        }
+    if (++mtm_gen == 0)
+        mtm_gen = 1;
+    return 1;
+}
+
 /* the sun seen at (east, south), the baked hills' shadows bilinear (1: none baked, or in the sun) */
 static int slm_live;                    /* the map is the one handed to the card this picture */
 
@@ -504,6 +590,9 @@ static void sun_view(const float *M)
         sun_lightmap(L);
         port_gl_sunlight(slm, SLM_DIM, slm_c0, slm_c1, slm_gen);
         slm_live = 1;
+    }
+    if (!grd_canvas->gc.fill_type && ground_materials()) {    /* the ground's materials, sun or none */
+        port_gl_matmap(mtm, mtm_gen);
     }
     {
         float ey = h[0] * cosf(e), up = 24.0f * sinf(e), ex = h[1] * cosf(e);

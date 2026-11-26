@@ -181,7 +181,11 @@ float port_gl_sun_seen(float east, float south);
  * place of its corners' stepped one; made again when gen changes.  The land then casts nothing into
  * the per-picture shadow map.  NULL: the corners' own light.  Each picture, after port_gl_view */
 void port_gl_sunlight(const uint8_t *map, int dim, float c0, float c1, unsigned gen);
-int port_gl_sunlight_on(void);          /* with "Shadows" (FREEFALL_SUNLIGHT=0 turns it off) */
+int port_gl_sunlight_on(void);
+/* ... and the ground's materials' map (gpufar.c ground_materials): 512 x 512 squares (east across,
+ * south down) of RGBA, each square's material: wet its colour times R, its gloss G, puddles on it B,
+ * dry its sun glint A (0..255 of 0..1), made again when gen changes; NULL: none */
+void port_gl_matmap(const uint8_t *map, unsigned gen);          /* with "Shadows" (FREEFALL_SUNLIGHT=0 turns it off) */
 
 /* the viewer on the map (squares east, south), set before port_gl_view (gpufar.c) */
 extern float port_gl_vx, port_gl_vy;

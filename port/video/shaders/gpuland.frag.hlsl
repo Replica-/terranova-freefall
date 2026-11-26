@@ -52,6 +52,8 @@ VK(binding(16, 2)) Texture2D<float2> slmap : register(t8, space2);          /* t
 VK(binding(17, 2)) SamplerState slms : register(s8, space2);
 VK(binding(18, 2)) Texture2DArray<float4> hdn : register(t9, space2);     /* the ground pack's normal maps */
 VK(binding(19, 2)) SamplerState hdns : register(s9, space2);
+VK(binding(20, 2)) Texture2D<float4> mtmap : register(t10, space2);       /* the ground's materials' map */
+VK(binding(21, 2)) SamplerState mtms : register(s10, space2);
 
 VK(binding(0, 3))
 cbuffer Look : register(b0, space3) {
@@ -87,6 +89,8 @@ cbuffer Look : register(b0, space3) {
     float4 var;         /* ... on, the colour's drift, the grain close by, the squares' turns (0..1) */
     float4 rel;         /* the ground pack's relief: the sun on the map (east, up, south), its strength (0: none) */
     float4 rain;        /* the rain on the land: on, how hard, the time (s) */
+    float4 sunm;        /* the sun on the map (south, up, east), how much of the light it gives (0: none) */
+    float4 matp;        /* the ground's materials: on (their map, gpufar.c ground_materials) */
 };
 
 static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
@@ -536,10 +540,38 @@ float2 square_shift(float2 cell)
  * (fog_colour) the flatter it is seen; puddles in patches fixed to the map (the low noise), the sky
  * mirrored more in them, and drops' rings spreading in them, each from a spot at its own moment
  * (rain.z: the time, s).  rain.y: how hard it rains (the game's drops, 0..1+) */
-float3 rained(float3 c, float3 view, float tpp)
+
+/* ------------------------------------------------------------ the ground's materials: how the
+ * land takes the rain and the sun, from their map (gpufar.c ground_materials: each square's by its
+ * texture, blended across the squares, so a change is gradual).  x: wet, its colour times this;
+ * y: its gloss (the sky's sheen, the sun's glint, wet); z: puddles on it; w: dry, its sun glint */
+float4 material_at(float3 view)
+{
+    if (matp.x < 0.5)
+        return float4(0.84, 0.3, 1.0, 0.02);
+    float2 w = map_at(view);
+    return mtmap.SampleLevel(mtms, float2(w.y, w.x) / 512.0, 0.0);
+}
+
+/* the sun's glint on the ground: the half way between the sun and the eye against the ground's up
+ * (its fine relief's, when the pack has it: n, map frame south, up, east), sharp and small;
+ * where the sun is seen (g_sun), by the material's gloss (dry, or wet by wetk) */
+float3 glinted(float3 c, float3 view, float4 m, float wetk, float3 n)
+{
+    if (sunm.w < 0.5)
+        return c;
+    float3 d = normalize(float3(dot(inv0.xyz, view), dot(inv1.xyz, view) / 24.0, dot(inv2.xyz, view)));
+    float3 h = normalize(sunm.xyz - d);
+    float g = lerp(m.w, m.y, wetk);
+    float sp = pow(saturate(dot(h, n)), lerp(24.0, 200.0, wetk)) * lerp(1.0, 2.0, wetk);
+    float sky = rain.x > 0.5 ? 1.0 - 0.75 * saturate(rain.y) : 1.0;  /* (the rain's overcast dims the sun) */
+    return c + float3(1.0, 0.96, 0.88) * sp * g * g_sun * sunm.w * sky * 0.5;
+}
+
+float3 rained(float3 c, float3 view, float tpp, float4 m)
 {
     if (rain.x < 0.5)
-        return c;
+        return glinted(c, view, m, 0.0, float3(0, 1, 0));
     float k = saturate(rain.y);
     float2 w = map_at(view);                        /* (south, east), squares */
     float3 d = normalize(view);
@@ -547,11 +579,11 @@ float3 rained(float3 c, float3 view, float tpp)
     float3 sky = fog_colour.rgb * 0.9 + 0.05;
     /* wet: darker, a little deeper in colour */
     float l = dot(c, float3(0.3, 0.55, 0.15));
-    c = lerp(c, lerp(float3(l, l, l), c, 1.2) * 0.84, k);
+    c = lerp(c, lerp(float3(l, l, l), c, 1.2) * m.x, k);
     /* puddles where the low noise is lowest */
     float pn = vnoise(w * 0.9 + 211.0) * 0.7 + vnoise(w * 2.7 + 37.0) * 0.3;
     float aa = max(tpp / 64.0 * 6.0, 0.02);
-    float pud = smoothstep(0.24 + aa, 0.24 - aa, pn) * k;
+    float pud = smoothstep(0.24 + aa, 0.24 - aa, pn) * k * m.z;
     /* the drops' rings in the puddles, close by (cells of a fifth of a square, each a ring every 1.1 s
      * at its own phase, from a spot in its cell) */
     float ring = 0.0;
@@ -570,10 +602,11 @@ float3 rained(float3 c, float3 view, float tpp)
     }
     /* the sheen: the sky a little, the flatter seen the more; a puddle: dark water, the sky in it
      * by the angle (Fresnel), its rings catching the light */
-    c = lerp(c, sky, 0.18 * flat * k);
+    c = lerp(c, sky, (0.08 + 0.3 * m.y) * flat * k);
     float3 water = lerp(c * 0.5, sky * 0.85, 0.15 + 0.6 * flat * flat);
     c = lerp(c, water, pud);
     c += sky * saturate(ring) * 0.3 * pud;
+    c = glinted(c, view, m, saturate(k * (0.6 + 0.4 * pud)), float3(0, 1, 0));
     return saturate(c);
 }
 
@@ -642,7 +675,7 @@ float4 main(PSInput i) : SV_Target0
         c = variety(c, map_at(i.view), tpp);
         if (mark >= 0)
             c = burnt(c, sq, mark, tpp, i.view);
-        c = rained(watered(lit_fit(c, L, lt), i.uv, layer, L, lt, tpp, i.view), i.view, tpp);
+        c = rained(watered(lit_fit(c, L, lt), i.uv, layer, L, lt, tpp, i.view), i.view, tpp, material_at(i.view));
         return float4(fogged(lit_by_fx(scorched(c, i.view), i.view), i.view), 1.0);
     }
     if (params.x < 0.5) {
@@ -692,6 +725,6 @@ float4 main(PSInput i) : SV_Target0
     c = variety(c, map_at(i.view), tpp);
     if (mark >= 0)
         c = burnt(c, sq, mark, tpp, i.view);
-    c = rained(watered(c, i.uv, layer, L, lt, tpp, i.view), i.view, tpp);
+    c = rained(watered(c, i.uv, layer, L, lt, tpp, i.view), i.view, tpp, material_at(i.view));
     return float4(fogged(lit_by_fx(scorched(c, i.view), i.view), i.view), 1.0);
 }
