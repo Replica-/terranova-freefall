@@ -3,7 +3,6 @@
 ## 1.0.0
 
 - **GPU rendering** draws the **side screens' cameras** too (a squadmate's view, the target camera, the drone): they had stayed the game's own 256-colour drawing beside the card's main view. They get the card's ground, objects, effects and weather, kept simple: no shadows, sun lighting, Daylight, ground variety, relief, wet ground or materials, and not the main view's water reflections or True colour clouds. About 0.6 ms a frame while one shows.
-- **Terrain smoothing** also rounds the land: its hills curve smoothly between the map's points instead of being flat facets, close by and far off (the land still passes through the game's own heights at every point). With True colour the rounded hilltops show against the sky too. About a millisecond a frame.
 - **More stars** at night: the sharp view adds 2,400 stars to the game's 256, mostly faint, a few bright, drawn the game's way on the empty sky.
 - **Fog** is off in clear daylight: with the sun up and no rain or snow the distance stays clear (mission 4's low hills went white). At night, in the weather and in the infrared it is as before.
 - Fixed: along coasts the **distant land hung walls over the sea** (stretched cliffs, a picket fence of grey columns on the far shore, and their reflections in the water): the skirts that hide the cracks between the far land's rings were far deeper than the cracks. And the **side screens' cameras** showed a half-made water reflection (smeared vertical streaks): the game draws their water whole again.

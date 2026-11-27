@@ -409,12 +409,6 @@ float4 shade(float2 v_uv, float4 v_color)
             l = dot(col, float3(77.0, 150.0, 29.0) / 256.0);
             c.rgb = saturate(l + (col - l) * lut[64].x);
         }
-        {                               /* the land rounded (gpufar.c, gpuland.c): the card's land where it
-                                         * rises above the game's outline, over the sky */
-            float4 g = ground.Sample(ground_sampler, uv);
-            if (g.a > 0.5)
-                c.rgb = g.rgb;
-        }
         float4 w = weather.Sample(weather_sampler, uv);
         c.rgb = c.rgb * (1.0 - w.a) + w.rgb;
         c.a = map.w;
@@ -460,32 +454,6 @@ float4 shade(float2 v_uv, float4 v_color)
             float4 g = ground.Sample(ground_sampler, uv);
             if (g.a > 0.5)
                 c.rgb = g.rgb;
-            else {                      /* the land rounded dips below the game's outline here, or a
-                                         * hairline between two pieces: the nearest land or sky above */
-                for (int up = 1; up <= 16 && sky.z > 0.5; up++) {
-                    float2 su = i.v_uv - float2(0, up * (1.0 / sky.z) / map.y);
-                    float4 o = u_texture.Sample(u_sampler, su);
-                    float2 gu = float2(su.x * map.x, su.y * map.y + map.z);
-                    float4 g2 = ground.Sample(ground_sampler, gu);
-                    if (g2.a > 0.5) {           /* (a crack between two pieces: the land beside it) */
-                        c.rgb = g2.rgb;
-                        break;
-                    }
-                    if (abs(o.a * 255.0 - 248.0) < 0.5) {
-                        float2 uv2 = float2(su.x * map.x, su.y * map.y + map.z);
-                        int2 p2 = int2(uv2 * sky.yz);
-                        float3 col = sky.x > 0.5 ? clouds(p2.x, p2.y, float3(-1, -1, -1)) : float3(-1, -1, -1);
-                        c.rgb = o.rgb;
-                        if (col.x >= 0) {
-                            float l;
-                            col = float3(grade1(col.r), grade1(col.g), grade1(col.b));
-                            l = dot(col, float3(77.0, 150.0, 29.0) / 256.0);
-                            c.rgb = saturate(l + (col - l) * lut[64].x);
-                        }
-                        break;
-                    }
-                }
-            }
         } else if (rfl.w > rfl.z && wat[0].w < 0.5) {
             int2 p = int2(uv * rfl.xy);
             if (p.y >= (int)rfl.z && p.y < (int)rfl.w && p.x >= 0 && p.x < (int)rfl.x) {

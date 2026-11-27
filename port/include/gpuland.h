@@ -154,13 +154,6 @@ void port_gl_poly(const PortGlVert *v, int n, const uint8_t *tex, int colour, co
  * draws base (the ground pack's, if it has it) burnt where the mark is (NULL: not a copy) */
 void port_gl_blast_base(const uint8_t *base);
 
-/* the land rounded (gpufar.c): a ground point in view space onto the smooth surface through the map's
- * corners; its strength (0: off, FREEFALL_ROUND) */
-void port_gl_round(float *p);
-int port_gl_map_at(const float *p, float *east, float *south);   /* a view-space point's place on the map */
-void port_gl_down(float h, float *d);   /* the view space's way down, h height units */
-float port_gl_round_k(void);
-
 /* the shadows: the sun as a direction toward it in view space (gpufar.c, after port_gl_view), and
  * how much of the light it gives (0..1: in the shade the colour keeps 1 - that); NULL: no sun,
  * no shadows */

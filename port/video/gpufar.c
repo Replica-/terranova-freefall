@@ -140,7 +140,6 @@ static void far_square(long gx, long gy, long s, long r)
  * cuts them at its edges, so nothing is tested here a picture.  A square with a blast's texture
  * (it comes and goes) is listed and drawn each picture as before. */
 #define FAR_BLASTS 4096
-#define FAR_SUB 4                       /* the land rounded: each far quad in 4 x 4 pieces */
 #define FAR_SKIRT 8.0f                  /* the skirts' depth a square of the step (height units; 48 hung
                                          * walls over the water past every coast, mission 38) */
 typedef struct {
@@ -157,8 +156,6 @@ typedef struct {
 static FarKept fks[4];                  /* each view's (gpuland.c: the main view, the side screens) */
 int port_gl_cur_view(void);
 #define fk (fks[port_gl_cur_view() & 3])
-
-static float round_h(float e, float s);   /* (below) */
 
 static int far_kept(void)
 {
@@ -196,7 +193,7 @@ static int far_kept(void)
     memset(fk.lused, 0, sizeof fk.lused);
     for (k = ff_cam.band0; k < ff_cam.band_end && k < 6; k++) {    /* (the squares at most) */
         long s = ff_cam.band[k].step < 1 ? 1 : ff_cam.band[k].step, w = 2 * ff_cam.band[k].b / s + 3;
-        most += (size_t)w * w * (6 * FAR_SUB * FAR_SUB + 4 * 6 * FAR_SUB);  /* (its triangles, its skirts') */
+        most += (size_t)w * w * (6 + 4 * 6);   /* (its two triangles, its skirts') */
     }
     if (!most || !(o = port_gl_far_mesh(most)))
         return 0;
@@ -248,37 +245,8 @@ static int far_kept(void)
                         p->b[2] = (float)t;
                         p->b[3] = (float)lv;
                     }
-                    PortGlFarVert gp[FAR_SUB + 1][FAR_SUB + 1];
-                    int rounded = port_gl_round_k() > 0;
-                    int ns = s * 2 < FAR_SUB ? (int)s * 2 : FAR_SUB;  /* (pieces a half square, as the near
-                                                     * ground's edges: no cracks where they meet) */
-                    if (rounded) {                  /* the land rounded: FAR_SUB x FAR_SUB pieces on the
-                                                     * smooth surface (round_h) */
-                        int a, b2, kk;
-                        for (a = 0; a <= ns; a++)
-                            for (b2 = 0; b2 <= ns; b2++) {
-                                float fu = (float)a / ns, fv = (float)b2 / ns;
-                                PortGlFarVert *q = &gp[b2][a];
-                                for (kk = 0; kk < 4; kk++)
-                                    q->a[kk] = (cv[0].a[kk] * (1 - fu) + cv[1].a[kk] * fu) * (1 - fv) +
-                                               (cv[3].a[kk] * (1 - fu) + cv[2].a[kk] * fu) * fv;
-                                q->b[0] = cv[0].b[0] + (cv[1].b[0] - cv[0].b[0]) * fu;
-                                q->b[1] = cv[0].b[1] + (cv[3].b[1] - cv[0].b[1]) * fv;
-                                q->b[2] = cv[0].b[2];
-                                q->b[3] = cv[0].b[3];
-                                if ((a % ns) || (b2 % ns)) {   /* (the corners the map's) */
-                                    float h = round_h(fs.cx + q->a[0], fs.cy + q->a[1]);
-                                    q->a[2] += port_gl_round_k() * (h - q->a[2]);
-                                }
-                            }
-                        for (a = 0; a < ns; a++)
-                            for (b2 = 0; b2 < ns; b2++) {
-                                o[n++] = gp[b2][a], o[n++] = gp[b2][a + 1], o[n++] = gp[b2 + 1][a + 1];
-                                o[n++] = gp[b2][a], o[n++] = gp[b2 + 1][a + 1], o[n++] = gp[b2 + 1][a];
-                            }
-                    } else
-                        for (j = 0; j < 6; j++)
-                            o[n++] = cv[fan[j]];
+                    for (j = 0; j < 6; j++)
+                        o[n++] = cv[fan[j]];
                     /* a skirt down from each edge (FAR_SKIRT x its size): where a ring of finer
                      * squares meets a coarser one, the finer edge's corners at the map's heights
                      * and the coarser square's straight edge leave a crack on a ridge, the haze
@@ -305,22 +273,6 @@ static int far_kept(void)
                             if (wet)
                                 continue;
                         }
-                        if (rounded) {          /* (along the rounded edge: a straight skirt poked up
-                                                 * through the land where it dips, a bright sliver) */
-                            int q2;
-                            for (q2 = 0; q2 < ns; q2++) {
-                                int a0 = cor[j][0] * ns + (cor[(j + 1) & 3][0] - cor[j][0]) * q2;
-                                int c0 = cor[j][1] * ns + (cor[(j + 1) & 3][1] - cor[j][1]) * q2;
-                                int a1 = a0 + (cor[(j + 1) & 3][0] - cor[j][0]);
-                                int c1 = c0 + (cor[(j + 1) & 3][1] - cor[j][1]);
-                                PortGlFarVert u0 = gp[c0][a0], u1 = gp[c1][a1], d0 = u0, d1 = u1;
-                                d0.a[2] -= FAR_SKIRT * s;
-                                d1.a[2] -= FAR_SKIRT * s;
-                                o[n++] = u0, o[n++] = u1, o[n++] = d1;
-                                o[n++] = u0, o[n++] = d1, o[n++] = d0;
-                            }
-                            continue;
-                        }
                         b0.a[2] -= FAR_SKIRT * s;
                         b1.a[2] -= FAR_SKIRT * s;
                         o[n++] = t0;
@@ -346,121 +298,6 @@ static int far_kept(void)
  * FREEFALL_SUN_AT=a[,e] (testing): the sun a degrees round from the camera's way (90: on its right),
  * e above the horizon */
 float port_gl_sun_h[2];
-
-/* The land rounded (gpuland.c port_gl_poly splits the ground's triangles): the game's land is flat
- * between the map's corners (two triangles a square, map.c), so hills were faceted.  A point of a
- * ground polygon in view space (the game's view, ff_view, as the polygons are drawn) is taken to the
- * map, its height there put on a Catmull-Rom surface through the corners (the same heights at the
- * corners: it only curves between them) and brought back.  FREEFALL_ROUND=0..1 its strength */
-static float round_k = -1;
-
-extern int port_far_smooth;             /* "Terrain smoothing" (screen.c): the rounding comes with it */
-
-float port_gl_round_k(void)
-{
-    if (round_k < 0) {
-        const char *e = getenv("FREEFALL_ROUND");
-        round_k = e ? (float)atof(e) : 1.0f;
-    }
-    return port_far_smooth ? round_k : 0;
-}
-
-static float cr(float p0, float p1, float p2, float p3, float t)
-{
-    return p1 + 0.5f * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
-}
-
-static float hunits(long x, long y)     /* a corner's height, the view's height units */
-{
-    return (float)((short)*(ushort *)(far_cell(x, y) + 1) >> 4);
-}
-
-/* the smooth surface's height at (east, south) on the map, the view's height units */
-static float round_h(float e, float s)
-{
-    long xi = (long)floorf(e), yi = (long)floorf(s), j;
-    float fx = e - xi, fy = s - yi, row[4];
-    for (j = 0; j < 4; j++)
-        row[j] = cr(hunits(xi - 1, yi - 1 + j), hunits(xi, yi - 1 + j), hunits(xi + 1, yi - 1 + j), hunits(xi + 2, yi - 1 + j), fx);
-    return cr(row[0], row[1], row[2], row[3], fy);
-}
-
-/* the view's matrix as floats and its inverse, made again when the game's view changes */
-static float rv_M[9], rv_mz[3], rv_inv[9];
-static fix rv_key[12];
-static int rv_ok;
-
-static int round_view(void)
-{
-    const fix *m = ff_view.m;
-    float *M = rv_M, det;
-    long i;
-    if (rv_ok && !memcmp(rv_key, m, 9 * sizeof(fix)) && !memcmp(rv_key + 9, ff_view.mz, 3 * sizeof(fix)))
-        return rv_ok > 0;
-    memcpy(rv_key, m, 9 * sizeof(fix));
-    memcpy(rv_key + 9, ff_view.mz, 3 * sizeof(fix));
-    for (i = 0; i < 9; i++)
-        M[i] = m[i] / 65536.0f;
-    for (i = 0; i < 3; i++)
-        rv_mz[i] = ff_view.mz[i] / 65536.0f;
-    det = M[0] * (M[4] * M[8] - M[5] * M[7]) - M[1] * (M[3] * M[8] - M[5] * M[6]) + M[2] * (M[3] * M[7] - M[4] * M[6]);
-    rv_ok = det != 0 ? 1 : -1;
-    if (det == 0)
-        return 0;
-    rv_inv[0] = (M[4] * M[8] - M[5] * M[7]) / det, rv_inv[1] = (M[2] * M[7] - M[1] * M[8]) / det, rv_inv[2] = (M[1] * M[5] - M[2] * M[4]) / det;
-    rv_inv[3] = (M[5] * M[6] - M[3] * M[8]) / det, rv_inv[4] = (M[0] * M[8] - M[2] * M[6]) / det, rv_inv[5] = (M[2] * M[3] - M[0] * M[5]) / det;
-    rv_inv[6] = (M[3] * M[7] - M[4] * M[6]) / det, rv_inv[7] = (M[1] * M[6] - M[0] * M[7]) / det, rv_inv[8] = (M[0] * M[4] - M[1] * M[3]) / det;
-    return 1;
-}
-
-/* the view space's way down the map, h height units long (the near ground's skirts) */
-void port_gl_down(float h, float *d)
-{
-    long i;
-    d[0] = d[1] = d[2] = 0;
-    if (!round_view())
-        return;
-    for (i = 0; i < 3; i++)
-        d[i] = -h * rv_M[3 * i + 1];
-}
-
-/* a view-space point's place on the map (east, south, squares) */
-int port_gl_map_at(const float *p, float *east, float *south)
-{
-    float d[3];
-    long i;
-    if (!round_view())
-        return 0;
-    for (i = 0; i < 3; i++)
-        d[i] = p[i] - rv_mz[i];
-    *south = ff_view.y / 65536.0f + rv_inv[0] * d[0] + rv_inv[1] * d[1] + rv_inv[2] * d[2];
-    *east = ff_view.x / 65536.0f + rv_inv[6] * d[0] + rv_inv[7] * d[1] + rv_inv[8] * d[2];
-    return 1;
-}
-
-void port_gl_round(float *p)
-{
-    const float *M = rv_M, *inv = rv_inv, *mz = rv_mz;
-    float d[3], ey, h, ex, e, s, fx, fy, row[4], hs, k = port_gl_round_k();
-    long xi, yi, i, j;
-    if (k <= 0 || !round_view())
-        return;
-    for (i = 0; i < 3; i++)
-        d[i] = p[i] - mz[i];
-    ey = inv[0] * d[0] + inv[1] * d[1] + inv[2] * d[2];
-    h = inv[3] * d[0] + inv[4] * d[1] + inv[5] * d[2];
-    ex = inv[6] * d[0] + inv[7] * d[1] + inv[8] * d[2];
-    e = ff_view.x / 65536.0f + ex;
-    s = ff_view.y / 65536.0f + ey;
-    xi = (long)floorf(e), yi = (long)floorf(s);
-    fx = e - xi, fy = s - yi;
-    for (j = 0; j < 4; j++)
-        row[j] = cr(hunits(xi - 1, yi - 1 + j), hunits(xi, yi - 1 + j), hunits(xi + 1, yi - 1 + j), hunits(xi + 2, yi - 1 + j), fx);
-    hs = cr(row[0], row[1], row[2], row[3], fy);
-    h += k * (hs - h);
-    for (i = 0; i < 3; i++)
-        p[i] = ey * M[3 * i] + h * M[3 * i + 1] + ex * M[3 * i + 2] + mz[i];
-}
 
 /* The sun's light on the land, smooth, and the hills' shadows on it (gpuland.c, the ground's and
  * the objects' shaders), made once a map: the sun and the land don't move.
