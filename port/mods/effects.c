@@ -895,7 +895,7 @@ int port_fx_dead_kind(long slot, void *anim)
 }
 
 /* how far the animation anim (an ActAnim) showing the frame ref is into its run (s), and the
- * run's length (*len, s): its frames at its ticks a frame (the 250 Hz clock) */
+ * run's length (*len, s): its frames at its time a frame (ms, tn_ticks') */
 float port_fx_anim_time(void *anim, long ref, float *len)
 {
     ActAnim *pa = anim;
@@ -905,7 +905,7 @@ float port_fx_anim_time(void *anim, long ref, float *len)
         *len = 1;
         return 0;
     }
-    ft = pa->frame_time / 250.0f;
+    ft = pa->frame_time / 1000.0f;
     if (pa->frame >= 0) {
         long into = (long)(pa->last_time - (pa->next_time - (ulong)(long)pa->frame_time));
         if (into > 0)

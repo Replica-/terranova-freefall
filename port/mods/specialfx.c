@@ -53,7 +53,7 @@
 #include "gpuland.h"
 
 extern int port_s3d_on;                 /* sharp3d.c: drawing the sharp view */
-extern unsigned long tn_ticks;          /* the game's 250 Hz clock */
+extern unsigned long tn_ticks;          /* the game's clock: milliseconds (its 250 Hz tick adds 4) */
 int port_burn_hides(long slot, void *anim);         /* burn.c */
 int port_sky_trans_rgb(long id, float rgb[3], float *op);   /* rndsky.c */
 int port_fx_dead_kind(long slot, void *anim);       /* effects.c */
@@ -79,9 +79,9 @@ typedef struct {
     float spark_speed;
 } Recipe;
 static const Recipe recipes[BK_N] = {
-    /* a death's fireball */ { 1.8f, 7.0f, 4.0f, 1.0f, 0.0f, 1.0f, 26, 22, 34, 5, 1.0f },
-    /* an explosion */       { 1.4f, 6.0f, 2.5f, 1.3f, 1.0f, 1.2f, 24, 18, 46, 8, 1.3f },
-    /* a big explosion */    { 2.4f, 9.0f, 5.5f, 1.8f, 1.4f, 1.8f, 38, 30, 70, 16, 1.5f },
+    /* a death's fireball */ { 1.8f, 3.5f, 2.5f, 1.0f, 0.0f, 1.0f, 26, 16, 34, 5, 1.0f },
+    /* an explosion */       { 1.4f, 3.0f, 2.0f, 1.3f, 1.0f, 1.2f, 24, 14, 46, 8, 1.3f },
+    /* a big explosion */    { 2.4f, 6.0f, 4.0f, 1.8f, 1.4f, 1.8f, 38, 26, 70, 16, 1.5f },
     /* an energy hit */      { 0.0f, 0.0f, 0.0f, 0.8f, 0.6f, 0.7f, 0, 0, 26, 0, 1.8f },
     /* smoke (a puff, a column) */ { 0.0f, 5.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 14, 0, 0, 0.0f },
     /* a glow */             { 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0, 0, 0, 0, 0.0f },
@@ -143,9 +143,10 @@ static int kinds_shown(int kind)
     return mask & 1 << kind;
 }
 
+/* (it was tn_ticks / 250, as if the clock counted its 250 Hz ticks: every effect ran 4 times too fast) */
 static float now_s(void)
 {
-    return tn_ticks / 250.0f;
+    return tn_ticks / 1000.0f;
 }
 
 int port_sfx_active(void)
@@ -386,18 +387,21 @@ static void flames(float x, float y, float h, float S, float rad, int n, float e
         return;
     for (i = 0; i < n; i++) {
         unsigned k = 5000 + i * 16;
-        float period = 0.45f + 0.4f * rnd(s, k), a = fmodf(t + period * rnd(s, k + 1), period), p = a / period;
-        float ang = PI2 * rnd(s, k + 2), out = rad * sqrtf(rnd(s, k + 3));
-        float e = env * (0.6f + 0.4f * rnd(s, k + 4));
+        /* a lick: it fades in at the foot, rises, narrows and fades out, and the next comes up
+         * somewhere near (no flame pops in or out at its full size) */
+        float period = 0.55f + 0.45f * rnd(s, k), ph = t + period * rnd(s, k + 1), a = fmodf(ph, period),
+              p = a / period;
+        unsigned c = k + 64 * (unsigned)(ph / period);  /* this lick's own randomness */
+        float ang = PI2 * rnd(s, c + 2), out = rad * sqrtf(rnd(s, c + 3));
+        float e = env * (0.6f + 0.4f * rnd(s, k + 4)) * sinf(3.1415927f * (p < 0.25f ? p * 2 : 0.5f + (p - 0.25f) / 1.5f));
         w[0] = x + cosf(ang) * out;
         w[1] = y + sinf(ang) * out;
-        w[2] = h + S * (0.06f + 0.35f * a);
+        w[2] = h + S * (0.04f + 0.45f * a);
         tv(w, v);
         col[0] = col[1] = col[2] = 1.1f * keep * e;
         col[3] = keep * e;
-        quad(v, S * (0.12f + 0.08f * rnd(s, k + 5)) * (0.5f + 0.7f * e) * (0.7f + 0.5f * p),
-             PI2 * rnd(s, k + 6), SFX_K_FIRE, rnd(s, k + 7) * 10 + floorf((t + period * rnd(s, k + 1)) / period) * 3.1f,
-             0.25f + 0.75f * p, col, 0.4f);
+        quad(v, S * (0.09f + 0.06f * rnd(s, c + 5)) * (0.6f + 0.4f * env) * (1.15f - 0.55f * p),
+             PI2 * rnd(s, c + 6), SFX_K_FIRE, rnd(s, c + 7) * 10, 0.15f + 0.75f * p, col, 0.4f);
     }
     {                                   /* their glow */
         float g = 0.3f * env * keep;
@@ -433,7 +437,7 @@ static void boom_make(const Boom *b, float t)
     /* smoke, at the back: it billows up and drifts, lit by the fire at first */
     for (i = 0; i < R->nsmoke; i++) {
         unsigned k = 1000 + i * 16;
-        float delay = 0.12f + (i < R->nsmoke / 2 ? 0.45f : 0.45f + R->linger) * rnd(s, k);
+        float delay = 0.12f + (i < R->nsmoke / 2 ? 0.45f : 0.45f + R->linger * 0.5f) * rnd(s, k);
         float life = R->smoke_life * (0.6f + 0.6f * rnd(s, k + 1));
         float a = t - delay, p, ang = PI2 * rnd(s, k + 2), out = 0.6f * rnd(s, k + 3), heat, g;
         if (a < 0 || a > life)
@@ -501,7 +505,7 @@ static void boom_make(const Boom *b, float t)
     if (R->linger > 0) {
         float on = t < 0.3f ? 0 : t < 0.8f ? (t - 0.3f) / 0.5f : 1;
         float left = R->fire_life * 0.5f + R->linger - t;
-        flames(b->x, b->y, b->h, S, S * 0.45f, 4 + R->nfire / 4 + (b->heavy ? 3 : 0),
+        flames(b->x, b->y, b->h, S, S * 0.32f, 6 + R->nfire / 3 + (b->heavy ? 4 : 0),
                on * (left <= 0 ? 0 : left < R->linger * 0.5f ? left / (R->linger * 0.5f) : 1), t, s, keep, R->light);
     }
 
@@ -731,7 +735,7 @@ static void ruin_make(const Ruin *r, float t)
     keep = 1 - fog;
     env = t < 0.4f ? 0 : t < 2.0f ? (t - 0.4f) / 1.6f : t < r->burn * 0.6f ? 1 : t < r->burn ? (r->burn - t) / (r->burn * 0.4f) : 0;
     env *= 0.85f + 0.15f * sinf(t * 0.7f + (float)(s % 13));    /* (it flares and dies back) */
-    flames(r->x, r->y, r->h, S * 1.3f, S * 0.55f, 9 + (int)(S * 4 > 8 ? 8 : S * 4), env, t, s, keep, 0.45f);
+    flames(r->x, r->y, r->h, S * 1.3f, S * 0.55f, 14 + (int)(S * 6 > 12 ? 12 : S * 6), env, t, s, keep, 0.45f);
     smoke = t < 1.0f ? 0 : t < r->burn ? 1 : t < r->burn + RUIN_SMOKE ? 1 - (t - r->burn) / RUIN_SMOKE : 0;
     for (i = 0; smoke > 0 && keep > 0 && i < 14; i++) {     /* the smoke: puffs rising one after another */
         unsigned k = 6000 + i * 16;
