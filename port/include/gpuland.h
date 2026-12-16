@@ -87,6 +87,8 @@ extern int port_gl_wx_on;              /* the card draws the weather (sharp3d.c 
  * water's colour number (-1: none yet); the sky as port_water_sky has it */
 #define PORT_GL_WATER(tx, ty, land) PORT_GL_REFL(tx, ty, (land) ? 1 : 0)
 #define PORT_GL_WLAND 1u
+/* ... an object's reflection there (rndsky.c wo_rc): its colour (0xRRGGBB; the blue's 7 bits) */
+#define PORT_GL_WOBJ(rgb) (0x80000000u | ((uint32_t)(rgb) >> 16 & 0xFF) << 23 | ((uint32_t)(rgb) >> 8 & 0xFF) << 15 |                            ((uint32_t)(rgb) >> 1 & 0x7F) << 8 | 2u)
 #define PORT_GL_WGPU 19
 void port_gl_water_gpu(const float *v, const PortGlSky *sky);
 /* ... and its shallows ("Water effects", rndsky.c ws_part): each map corner's distance to the land
@@ -134,14 +136,16 @@ void port_gl_grade(const uint8_t lut[256], int sat);
  * moves to another square or what it is made of changes, in map space around a square (a point:
  * east and south of the square, squares; the height in the view's units; the light; the texel u,
  * v; the planet's texture number; the haze level), turned by each picture's view on the card.
- * port_gl_far_mesh: room for n points of a new one (NULL: none); port_gl_far_publish: it is done,
+ * port_gl_far_mesh: room for n points of a new one (NULL: none), not in the slots of the nkeep
+ * meshes keep names (the views' own, still drawn); one made at a time (gpufar.c's background
+ * thread); port_gl_far_publish: it is done,
  * its number; port_gl_far_draw: the picture being caught draws mesh gen, the square less the
  * viewer (dx east, dy south), with the planet's textures and the haze levels' light tables it
  * names (NULL: none) */
 typedef struct {
     float a[4], b[4];
 } PortGlFarVert;
-PortGlFarVert *port_gl_far_mesh(size_t n);
+PortGlFarVert *port_gl_far_mesh(size_t n, const unsigned *keep, int nkeep);
 unsigned port_gl_far_publish(size_t n);
 void port_gl_far_draw(unsigned gen, float dx, float dy, const uint8_t *const *tex, int ntex, const uint8_t *const *lt,
                       int nlt);

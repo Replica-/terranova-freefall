@@ -111,7 +111,7 @@ static long tpf = TICKS_PER_FRAME;      /* the clock's ticks a frame */
 #define SHELL_THREAD    0x36F4B4
 #define MISSION_NO      0x359708        /* script engine variable 7 */
 #define IN_MISSION      0x35972E        /* game_in_mission (byte): cleared at the mission's end */
-#define WEATHER         0x35CADA        /* game_35CADA (byte): 0 rain, 1 snow, 0xFF none */
+#define WEATHER         0x35CADA        /* game_35CADA (byte): 0 snow, 1 rain, 0xFF none */
 #define RES_DESC        0x446BE8        /* gResDesc */
 #define KBD_LOWMEM      0x45D62C        /* kbd_lowmem_start */
 #define F_SCRIPT_START  0x2E7FF4
@@ -390,7 +390,7 @@ static void take_shots(void)
     }
     if (last >= 0 && (long)nframe >= last) {
         /* the frames run as fast as they are drawn: their time is the mission's drawing cost
-         * (the shots' waits are a few ms each); the weather 0 rain, 1 snow, 255 none (weather.c) */
+         * (the shots' waits are a few ms each); the weather 0 snow, 1 rain, 255 none (weather.c) */
         double sec = (port_now_us() - shots_t0) / 1e6;
         port_log("lockstep: shots done, %lu frames in %.1f s (%.2f ms a frame), weather %u\n", nframe, sec,
                  nframe ? sec * 1000 / nframe : 0.0, *(volatile unsigned char *)port_ptr(WEATHER));

@@ -291,6 +291,17 @@ void aircraft_283B88(ulong dt)
             }
         }
     }
+#ifndef TN_WATCOM_ABI
+    {   /* testing: FREEFALL_PICKUP_TEST=1, the goals taken as done 10 s into a --play mission (the
+         * drop ship called, its nav point set: ordnance.c) */
+        extern long port_play_mission;
+        static int pt = -1;
+        if (pt < 0)
+            pt = getenv("FREEFALL_PICKUP_TEST") != NULL;
+        if (pt && port_play_mission && game_time > 10000)
+            a = b = c = 1;
+    }
+#endif
     if (!strike_called && !game_35BF48) {
         if (((a && b && c) || (d && e && f) || (game_359708 == 1 && a)) && game_35CD9C == 0)
             ordnance_290B70();

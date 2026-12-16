@@ -973,15 +973,48 @@ static SDL_Mutex *far_lock;
 static unsigned far_gen_last;
 static int far_making = -1;
 
-PortGlFarVert *port_gl_far_mesh(size_t n)
+/* FREEFALL_FRAME_TIMES: the ground textures' mipmaps and the light tables' fits made, a second */
+static unsigned long gl_made_n[8];      /* mipmaps, fits, palettes seen anew; 6, 7: the time making
+                                         * them took (us) and the pictures */
+static uint64_t gl_blk_t0;
+static void gl_made_report(void)
 {
-    int i, k = 0;
+    static int on = -1;
+    static uint64_t last;
+    uint64_t now = SDL_GetTicksNS();
+    if (on < 0)
+        on = SDL_getenv("FREEFALL_FRAME_TIMES") != NULL;
+    if (!on)
+        return;
+    if (!last)
+        last = now;
+    if (now - last >= 1000000000ull) {
+        port_log("GPU ground: %lu mipmaps and %lu light fits made in the last second, %lu palettes, %.2f ms a picture\n",
+                 gl_made_n[0], gl_made_n[1], gl_made_n[2], gl_made_n[7] ? gl_made_n[6] / 1000.0 / gl_made_n[7] : 0.0);
+        memset(gl_made_n, 0, sizeof gl_made_n);
+        last = now;
+    }
+}
+
+PortGlFarVert *port_gl_far_mesh(size_t n, const unsigned *keep, int nkeep)
+{
+    int i, j, k = -1;
     if (!far_lock && !(far_lock = SDL_CreateMutex()))
         return NULL;
     SDL_LockMutex(far_lock);
-    for (i = 1; i < FAR_SLOTS; i++)     /* the oldest */
-        if (far_slot[i].gen < far_slot[k].gen)
+    /* the oldest, not one a view still draws: taking the oldest of all, a side screen's mesh
+     * (made again only when its camera moves) went to the main view's next, and that view drew
+     * no far land, the fog's grey where it was, until its own was made again */
+    for (i = 0; i < FAR_SLOTS; i++) {
+        for (j = 0; j < nkeep && (!keep[j] || keep[j] != far_slot[i].gen); j++)
+            ;
+        if (j == nkeep && (k < 0 || far_slot[i].gen < far_slot[k].gen))
             k = i;
+    }
+    if (k < 0) {
+        SDL_UnlockMutex(far_lock);
+        return NULL;
+    }
     far_slot[k].gen = 0;
     SDL_UnlockMutex(far_lock);
     if (n > far_slot[k].cap) {
@@ -2148,7 +2181,9 @@ static void *made_get(uint32_t key, int fit, int *slot)
     for (k = 0; k < 8; k++, h = (h + 1) % MADE_N)
         if (made[h].d && made[h].key == key && made[h].fit == fit)
             return made[h].d;
-    *slot = (int)(made_next++ % MADE_N);
+    *slot = -1;                         /* (the round's next place, taken by made_put: advanced on
+                                         * each miss, it went round all 512 in a fifth of a second in
+                                         * the rain and nothing stayed) */
     return NULL;
 }
 
@@ -2158,7 +2193,7 @@ static void *made_put(int slot, uint32_t key, int fit, size_t n)
     for (k = 0; k < 8 && made[h].d && made[h].key != key; k++, h = (h + 1) % MADE_N)
         ;
     if (k == 8)                         /* (all 8 places taken: the round's next one) */
-        h = (uint32_t)slot;
+        h = slot >= 0 ? (uint32_t)slot : (uint32_t)(made_next++ % MADE_N);
     if (!made[h].d || made[h].fit != fit) {
         free(made[h].d);
         made[h].d = malloc(n);
@@ -2176,8 +2211,19 @@ static void weather_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const floa
     SDL_GPUColorTargetInfo wti;
     SDL_GPUDepthStencilTargetInfo wdi;
     SDL_GPURenderPass *wp;
-    int draw = wx_pipe && (c->wx_kind == 0 || c->wx_kind == 1);
-    int sfx = sfx_pipe && sbuf && c->snv;   /* "Special FX", after the weather in its layer */
+    /* (not in a side screen: a target's camera is a strong telephoto, and the drops a step from its
+     * lens, magnified to the whole screen, thousands of them at the sharp 3D's size, took the card
+     * seconds a picture; Windows reset it (DXGI_ERROR_DEVICE_HUNG) and the game crashed in SDL's
+     * next call (mission 5, the rain, the target camera back after the F4 orders).  The owner: the
+     * target camera kept simple, no rain nor effects; the game's own drops are not drawn there
+     * either while the card draws the weather, sharp3d.c port_s3d_drop) */
+    static int side_wx = -1;            /* testing: FREEFALL_GL_SIDE_WX=1, as before (the weather and
+                                         * Special FX in the side screens too) */
+    int draw, sfx;
+    if (side_wx < 0)
+        side_wx = SDL_getenv("FREEFALL_GL_SIDE_WX") != NULL;
+    draw = wx_pipe && (c->wx_kind == 0 || c->wx_kind == 1) && (!c->view || side_wx);
+    sfx = sfx_pipe && sbuf && c->snv && (!c->view || side_wx);  /* "Special FX", after the weather in its layer */
     SDL_GPUColorTargetInfo sti;
     SDL_zero(wti);
     wti.texture = wx_tex;
@@ -2605,7 +2651,7 @@ static void shadow_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const float
     SDL_EndGPURenderPass(sp);
 }
 
-SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
+static SDL_Texture *gl_render_view(SDL_Renderer *r, void *capture, const uint32_t *pal)
 {
     Capture *c = capture;
     Uint32 vbytes, tbytes, off, obytes, ooff, fxbytes, sbytes, skyoff, rfoff, rfbytes = 0, csoff, csbytes = 0, cboff,
@@ -2849,7 +2895,28 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
     memcpy(m + off, c->v, vbytes);
     off += vbytes;
     {
+        /* (the rain: the game marks a few wet texels on every texture each 50 to 70 ms, and each
+         * time every texture's mipmaps and every light table's fit were made again, about 1000 of
+         * each a second on the window's thread; under the same palette a texture's mipmaps and a
+         * view's fits' weights are made again at most each 250 ms, the last ones meanwhile) */
+        static struct {
+            const void *t, *b;
+            uint32_t key, pk;
+            uint64_t at;
+            uint8_t *mips;              /* (its last ones, its own copy) */
+        } tl[256];
+        static struct {
+            uint32_t wk, pk;
+            uint64_t at;
+            double wt[256];
+        } wl[4];
+        uint64_t now = gl_blk_t0 = SDL_GetTicksNS();
         uint32_t pk = fnv(2166136261u, pal, 256 * sizeof *pal);    /* (the palette's part of the keys) */
+        {
+            static uint32_t pk_was;
+            if (pk != pk_was)
+                pk_was = pk, gl_made_n[2]++;
+        }
         for (i = 0; i < c->ntex; i++) { /* the colours and their mipmaps, the rows' fits (below) */
             /* (made apart and copied: each mip is made from the one before, and the transfer buffer
              * is memory the card reads, slow to read back: 6 ms a picture made in it) */
@@ -2860,12 +2927,28 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
             if (base)
                 key = fnv(key ^ 0x5BD1E995u, base, TEX_SIZE);
             mips = made_get(key, 0, &slot);
-            if (!mips && (mips = made_put(slot, key, 0, MIP_BYTES)))
-                make_mips(mips, c->tex[i], base, pal);
+            {
+                unsigned h = (unsigned)(((uintptr_t)c->tex_ptr[i] >> 4) * 2654435761u) >> 24;
+                if (!mips && tl[h].mips && tl[h].t == c->tex_ptr[i] && tl[h].b == c->base_ptr[i] && tl[h].pk == pk &&
+                    now - tl[h].at < 250000000ull)
+                    mips = tl[h].mips;  /* (its last ones, made a moment ago) */
+                if (!mips && (mips = made_put(slot, key, 0, MIP_BYTES))) {
+                    make_mips(mips, c->tex[i], base, pal), gl_made_n[0]++;
+                    if (tl[h].mips || (tl[h].mips = malloc(MIP_BYTES))) {
+                        memcpy(tl[h].mips, mips, MIP_BYTES);
+                        tl[h].t = c->tex_ptr[i];
+                        tl[h].b = c->base_ptr[i];
+                        tl[h].key = key;
+                        tl[h].pk = pk;
+                        tl[h].at = now;
+                    }
+                }
+            }
             if (mips)
                 memcpy(m + off + (size_t)i * MIP_BYTES, mips, MIP_BYTES);
         }
         off += (Uint32)c->ntex * MIP_BYTES;
+        gl_made_report();
         {
             double wt[256];
             size_t j;
@@ -2876,17 +2959,33 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
                 for (j = 0; j < TEX_SIZE; j++)
                     wt[c->tex[i][j]] += 1;
             wk = fnv(pk, wt, sizeof wt);
+            {
+                int v = c->view >= 0 && c->view < 4 ? c->view : 0;
+                if (wk != wl[v].wk) {
+                    if (wl[v].pk == pk && wl[v].at && now - wl[v].at < 250000000ull) {
+                        wk = wl[v].wk;  /* (the weights a moment ago: their fits kept) */
+                        memcpy(wt, wl[v].wt, sizeof wt);
+                    } else {
+                        wl[v].wk = wk;
+                        wl[v].pk = pk;
+                        wl[v].at = now;
+                        memcpy(wl[v].wt, wt, sizeof wt);
+                    }
+                }
+            }
             for (i = 0; i < c->nlt; i++) {
                 uint32_t key = fnv(wk, c->lt[i], LT_SIZE);
                 int slot;
                 float *fit = made_get(key, 1, &slot);
                 if (!fit && (fit = made_put(slot, key, 1, FIT_BYTES)))
-                    make_fit(fit, c->lt[i], pal, wt);
+                    make_fit(fit, c->lt[i], pal, wt), gl_made_n[1]++;
                 if (fit)
                     memcpy(m + off + (size_t)i * FIT_BYTES, fit, FIT_BYTES);
             }
         }
     }
+    gl_made_n[6] += (unsigned long)((SDL_GetTicksNS() - gl_blk_t0) / 1000);    /* (FREEFALL_FRAME_TIMES) */
+    gl_made_n[7]++;
     ooff = off + (Uint32)c->nlt * FIT_BYTES;    /* the objects' texels, then their vertices */
     memcpy(m + ooff, c->opool, c->opool_used);
     memcpy(m + ooff + c->opool_used, c->ov, obytes);
@@ -3548,6 +3647,33 @@ SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
         }
     }
     return shown;
+}
+
+/* A side screen's picture (a target's camera, a drone's) has none of the main view's clouds,
+ * water or reflections, and drawing it cleared what the mixing state takes of them (shared, the
+ * main view's): with a side screen on, the main view's sky was the game's own blocky clouds and
+ * its water the game's.  A side screen's drawing leaves them as the main view's picture set them */
+SDL_Texture *port_gl_render(SDL_Renderer *r, void *capture, const uint32_t *pal)
+{
+    const Capture *c = capture;
+    SDL_Texture *t;
+    int k_on, k_w, k_h, k_rf[4];
+    float k_glow[PORT_GL_GLOW], k_rsky[3];
+    static float k_wg[sizeof wg_u / sizeof wg_u[0]];
+    if (!c || !c->view)
+        return gl_render_view(r, capture, pal);
+    k_on = sky_on, k_w = sky_w, k_h = sky_h;
+    k_rf[0] = rf_w, k_rf[1] = rf_h, k_rf[2] = rf_r0, k_rf[3] = rf_r1;
+    memcpy(k_glow, sky_glow, sizeof k_glow);
+    memcpy(k_rsky, rf_sky, sizeof k_rsky);
+    memcpy(k_wg, wg_u, sizeof k_wg);
+    t = gl_render_view(r, capture, pal);
+    sky_on = k_on, sky_w = k_w, sky_h = k_h;
+    rf_w = k_rf[0], rf_h = k_rf[1], rf_r0 = k_rf[2], rf_r1 = k_rf[3];
+    memcpy(sky_glow, k_glow, sizeof k_glow);
+    memcpy(rf_sky, k_rsky, sizeof k_rsky);
+    memcpy(wg_u, k_wg, sizeof k_wg);
+    return t;
 }
 
 const uint16_t *port_gl_mask(void *capture, int row)

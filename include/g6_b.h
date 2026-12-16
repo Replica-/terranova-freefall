@@ -102,7 +102,7 @@ typedef uchar (*TerrPolyFn)(TrVert **pts, long n, long x, long y);
 
 extern long wx_snd_chan;              /* 0x35CA88 rain / wind loop channel (-1 none) */
 extern ulong wx_thunder_wait;         /* 0x35CA8C time to the next thunder storm phase */
-extern WxType wx_types[2];            /* 0x35CAA4 by game_35CADA (0 rain, 1 snow) */
+extern WxType wx_types[2];            /* 0x35CAA4 by game_35CADA (0 snow, 1 rain) */
 extern RndStream wx_rnd[1];           /* 0x35CAE0 */
 extern fix wx_snd_speed;              /* 0x35CAEC distance per thunder delay unit */
 extern long wx_tex_acc;               /* 0x35CAF0 water texture animation time */

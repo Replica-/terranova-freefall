@@ -287,3 +287,79 @@ void port_async_wait(void)
     }
     naj = 0;
 }
+
+/* port_background(fn, arg): fn(arg) on a thread of its own, the jobs one after another in the
+ * order given, while the caller goes on (gpufar.c: the far land's meshes, a later frame takes
+ * them up); 0 when BG_JOBS are already waiting.  port_background_lock / _unlock: the jobs' lock,
+ * for handing a job's results over */
+#define BG_JOBS 8
+static struct {
+    void (*fn)(void *);
+    void *arg;
+} bg_q[BG_JOBS];
+static int bg_head, bg_n;
+static SDL_Mutex *bg_mx;
+static SDL_Condition *bg_cv;
+
+static int SDLCALL bg_thread(void *u)
+{
+    (void)u;
+    for (;;) {
+        void (*fn)(void *);
+        void *arg;
+        SDL_LockMutex(bg_mx);
+        while (!bg_n)
+            SDL_WaitCondition(bg_cv, bg_mx);
+        fn = bg_q[bg_head].fn;
+        arg = bg_q[bg_head].arg;
+        bg_head = (bg_head + 1) % BG_JOBS;
+        bg_n--;
+        SDL_UnlockMutex(bg_mx);
+        fn(arg);
+    }
+    return 0;
+}
+
+static int bg_start(void)
+{
+    static int state;                   /* 0 not yet, 1 running, -1 cannot */
+    SDL_Thread *t;
+    if (state)
+        return state > 0;
+    state = -1;
+    if (!(bg_mx = SDL_CreateMutex()) || !(bg_cv = SDL_CreateCondition()) ||
+        !(t = SDL_CreateThread(bg_thread, "tnfree background", NULL)))
+        return 0;
+    SDL_DetachThread(t);
+    state = 1;
+    return 1;
+}
+
+int port_background(void (*fn)(void *), void *arg)
+{
+    int ok = 0;
+    if (!bg_start())
+        return 0;
+    SDL_LockMutex(bg_mx);
+    if (bg_n < BG_JOBS) {
+        bg_q[(bg_head + bg_n) % BG_JOBS].fn = fn;
+        bg_q[(bg_head + bg_n) % BG_JOBS].arg = arg;
+        bg_n++;
+        ok = 1;
+        SDL_SignalCondition(bg_cv);
+    }
+    SDL_UnlockMutex(bg_mx);
+    return ok;
+}
+
+void port_background_lock(void)
+{
+    if (bg_start())
+        SDL_LockMutex(bg_mx);
+}
+
+void port_background_unlock(void)
+{
+    if (bg_mx)
+        SDL_UnlockMutex(bg_mx);
+}

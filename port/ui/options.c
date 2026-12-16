@@ -11,7 +11,7 @@
  * game waits at the start of its next frame (port_frame_limit), so the mission stands still.
  * Every change takes effect at once and is saved in tnfree.ini.  With every improvement off the
  * game is the original.
- * Left: Fullscreen, Preset (Freefall, Vanilla+, Classic; Custom lit when the settings are none of
+ * Left: Fullscreen, Preset (Replica, Vanilla+, Classic; Custom lit when the settings are none of
  * them, worked out from the settings themselves), the five settings pages, Mods and Show FPS.  The
  * page's settings fill the middle and right columns (pages[]): buttons (one for each value),
  * sliders (30 ticks, as the game's), lists with arrows, a preview picture.  Gameplay also shows
@@ -76,7 +76,7 @@ static int ksel, kcol, ktop, capturing;
 static char kstatus[96];
 
 static const char *style_names[2] = { "Classic", "Advanced (recommended)" };   /* (Vanilla before) */
-static const char *preset_names[3] = { "Classic", "Vanilla+", "Freefall (recommended)" };
+static const char *preset_names[3] = { "Classic", "Vanilla+", "Replica (recommended)" };
 
 /* "Auto-aim" (Gameplay page): with a locked target (T, Y, a right click) and the pointer within
  * this many pixels of its box (twice that up and down with the goggles), the shot goes to the
@@ -228,7 +228,61 @@ static const char *preset_music(int p, char name[64])
     return name;
 }
 
-static int preset_now(void)             /* 0 Classic, 1 Vanilla+, 2 Freefall, -1 Custom */
+/* The Replica preset (2; "Freefall" before, the owner's settings of 2026-11-29 rolled into it): its
+ * packs the Freefall mod set's, but the ground's HDGround when that mod is there (the Freefall
+ * set's own, if it has one, else Off) */
+#define REPLICA_GROUND "HDGround"
+static const char *replica_pack(int k)
+{
+    if (k == 4 && kind_has(4, REPLICA_GROUND))
+        return REPLICA_GROUND;
+    return kind_has(k, "Freefall") ? "Freefall" : "";
+}
+
+static int replica_mods_is(void)
+{
+    int k;
+    for (k = 0; k < KINDS; k++)
+        if (SDL_strcasecmp(kind_pack(k), replica_pack(k)))
+            return 0;
+    return 1;
+}
+
+static void replica_mods_set(void)
+{
+    int k;
+    for (k = 0; k < KINDS; k++)
+        SDL_snprintf(kind_pack(k), sizeof port_fx_pack, "%s", replica_pack(k));
+}
+
+/* ... the rest of its settings (the owner's): the radar, the mission list, the FPS meter, full
+ * screen, the mouse, the music's device and SoundFont */
+#define REPLICA_MUSIC "gm"
+#define REPLICA_SOUNDFONT "gm.dls"
+static int replica_rest_is(void)
+{
+    return !port_map_radar && !port_ms_all && !port_show_fps && port_fullscreen && port_mouselook_sens == 100 &&
+           !port_mouselook_invert && port_mouselook_maxturn == 540 && !strcmp(port_music_mode, REPLICA_MUSIC) &&
+           !SDL_strcasecmp(port_soundfont, REPLICA_SOUNDFONT);
+}
+
+static void replica_rest_set(void)
+{
+    port_map_radar = 0;
+    port_ms_all = 0;
+    port_show_fps = 0;
+    port_fullscreen = 1;                /* (the window changes in the main loop, platform.c) */
+    port_mouselook_sens = 100;
+    port_mouselook_invert = 0;
+    port_mouselook_maxturn = 540;
+    SDL_strlcpy(port_soundfont, REPLICA_SOUNDFONT, sizeof port_soundfont);
+    if (strcmp(port_music_mode, REPLICA_MUSIC)) {
+        SDL_strlcpy(port_music_mode, REPLICA_MUSIC, sizeof port_music_mode);
+        port_music_reopen();            /* (at once, as on the Music line) */
+    }
+}
+
+static int preset_now(void)             /* 0 Classic, 1 Vanilla+, 2 Replica, -1 Custom */
 {
     char music[64];
     int p, on;
@@ -238,10 +292,18 @@ static int preset_now(void)             /* 0 Classic, 1 Vanilla+, 2 Freefall, -1
             !port_target_label == !on && !port_map_cone == !on && !port_map_enemies == !(p == 2) &&
             port_aim_box == (p > 0 ? AIM_SMALL : AIM_CLASSIC) && !port_aim_sign == !(p == 2) &&
             port_screen_is_preset(p) &&
-            modset_is(p == 2 ? "Freefall" : "") && !SDL_strcasecmp(port_music_pack, preset_music(p, music)))
+            (p == 2 ? replica_mods_is() && replica_rest_is() : modset_is("")) &&
+            !SDL_strcasecmp(port_music_pack, preset_music(p, music)))
             return p;
     }
     return -1;
+}
+
+/* main.c: the preset the settings are, for tnfree.log ("Custom": none) */
+const char *port_options_preset_now(void)
+{
+    int p = preset_now();
+    return p < 0 ? "Custom" : p == 2 ? "Replica" : preset_names[p];
 }
 
 /* help.c (game thread): H shows Freefall's help screen unless the settings are the Classic preset's */
@@ -265,11 +327,15 @@ static void apply_preset(int p)
     port_auto_targcam = p > 0;
     port_target_label = p > 0;
     port_map_cone = p > 0;
-    port_map_enemies = p == 2;          /* Show enemies without MFD: Freefall only (owner) */
+    port_map_enemies = p == 2;          /* Show enemies without MFD: Replica only (owner) */
     port_aim_box = p > 0 ? AIM_SMALL : AIM_CLASSIC;    /* Auto-aim: 20 needs the Classic controls */
-    port_aim_sign = p == 2;             /* Auto-aim highlight: Freefall only (owner) */
+    port_aim_sign = p == 2;             /* Auto-aim highlight: Replica only (owner) */
     port_screen_preset(p);
-    modset_set(p == 2 ? "Freefall" : "");
+    if (p == 2) {
+        replica_mods_set();
+        replica_rest_set();
+    } else
+        modset_set("");
     if (SDL_strcasecmp(port_music_pack, preset_music(p, music))) {
         SDL_strlcpy(port_music_pack, music, sizeof port_music_pack);
         port_music_pack_changed();      /* (heard at once, as on the Music pack line) */
@@ -278,7 +344,7 @@ static void apply_preset(int p)
 
 /* main.c: a tnfree.ini from before "Auto-aim" (no auto_aim line): the game's box with the
  * Classic controls style, the small one with Advanced (as the presets set them); without an
- * aim_highlight line, Auto-aim highlight as its preset: on for the Freefall preset's settings */
+ * aim_highlight line, Auto-aim highlight as its preset: on for the Replica preset's settings */
 void port_options_aim_legacy(int box, int highlight)
 {
     if (box)
@@ -290,12 +356,13 @@ void port_options_aim_legacy(int box, int highlight)
     }
 }
 
-/* --preset (main.c): classic, vanilla+ (or vanillaplus) or freefall; 0 for another name */
+/* --preset (main.c): classic, vanilla+ (or vanillaplus) or replica (freefall, its name before); 0 for
+ * another name */
 int port_options_preset(const char *name)
 {
     int p = !SDL_strcasecmp(name, "classic") ? 0 :
             !SDL_strcasecmp(name, "vanilla+") || !SDL_strcasecmp(name, "vanillaplus") ? 1 :
-            !SDL_strcasecmp(name, "freefall") ? 2 : -1;
+            !SDL_strcasecmp(name, "replica") || !SDL_strcasecmp(name, "freefall") ? 2 : -1;
     if (p < 0)
         return 0;
     apply_preset(p);
@@ -349,7 +416,7 @@ static void opt_value(int i, char *buf, size_t n)
     case O_PRESET: {
         int p = preset_now();
         if (p >= 0 && starting())
-            snprintf(buf, n, "%s (starting...)", p == 2 ? "Freefall" : preset_names[p]);
+            snprintf(buf, n, "%s (starting...)", p == 2 ? "Replica" : preset_names[p]);
         else
             snprintf(buf, n, "%s", p < 0 ? "Custom" : preset_names[p]);
         break;
@@ -798,7 +865,7 @@ void port_game_sound(int id);
 
 static const Group left_col[] = {
     { G_BUTTONS, SRC_OPT, O_FULLSCREEN, 0, "Fullscreen", ONOFF }, { G_PANEL },
-    { G_BUTTONS, SRC_OPT, O_PRESET, 1, "Preset", "Freefall (recommended)|Vanilla+|Classic|Custom" }, { G_PANEL },
+    { G_BUTTONS, SRC_OPT, O_PRESET, 1, "Preset", "Replica (recommended)|Vanilla+|Classic|Custom" }, { G_PANEL },
     { G_BUTTONS, SRC_PAGE, 0, 1, "Settings", "Gameplay|Display|Distance & Detail|Cockpit & Maps|Music & Movies" },
     { G_PANEL },
     { G_BUTTONS, SRC_MODS, 0, 0, NULL, "Mods" }, { G_PANEL },
@@ -1659,13 +1726,13 @@ static void draw_keys(void)
 /* ------------------------------------------------------------------ the first start's question
  * (owner's mockup): the three presets side by side, each with a picture of its look, what
  * it changes and its PLAY button */
-static int wsel;                        /* 0 Freefall, 1 Vanilla+, 2 Classic */
+static int wsel;                        /* 0 Replica, 1 Vanilla+, 2 Classic */
 static SDL_Rect wprev[3];
-static const char *const wnames[3] = { "Freefall (recommended)", "Vanilla+", "Classic" };
+static const char *const wnames[3] = { "Replica (recommended)", "Vanilla+", "Classic" };
 static const char *const wstill[3] = { "preset-freefall", "preset-vanilla", "preset-classic" };
 static const char *const wdesc[3][9] = {
-    { "The best way to play", "Terra Nova: SFC", "", "Widescreen, 3D at 4x", "Fog and true colour",
-      "Far objects and enemies", "Realistic trees", "Advanced controls", "60 fps" },
+    { "The best way to play", "Terra Nova: SFC", "", "Widescreen, 3D at 4x", "GPU rendering, shadows",
+      "Sun glow, high water", "Far objects and enemies", "Advanced controls", "60 fps" },
     { "The original look,", "made smoother", "", "Classic 3D at 2x, 4:3", "Fog and far land", "Water reflections",
       "Smooth videos", "Advanced controls", "60 fps" },
     { "The original 1996 game,", "nothing changed", "", "Classic 3D, 4:3", "Classic far land", "Classic water",
@@ -1710,7 +1777,7 @@ static void draw_welcome(void)
 
 static void welcome_play(int k)
 {
-    static const int choice[3] = { 2, 1, 0 };     /* Freefall, Vanilla+, Classic */
+    static const int choice[3] = { 2, 1, 0 };     /* Replica, Vanilla+, Classic */
     apply_preset(choice[k]);
     port_save_settings();
     port_options_open = 0;

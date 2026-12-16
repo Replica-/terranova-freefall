@@ -3430,6 +3430,23 @@ void port_water_obj_begin(const void *ent, const short *rect)
 }
 
 /* sprite o flipped from its own pixels (bbox px0..px1, py0..py1) */
+/* floor(v) as a whole number, as (long)floor(v) for |v| < 2^31: by SSE2's truncation, not the
+ * library's floor and the x87's conversion, which each switch the FPU's rounding mode (twice a
+ * pixel below: the slow frames of a forest by water spent a sixth of their time in floor) */
+#if defined(__GNUC__) && (defined(__i386__) || defined(__x86_64__))
+#include <emmintrin.h>
+__attribute__((target("sse2"))) static long wo_floor(double v)
+{
+    long t = _mm_cvttsd_si32(_mm_set_sd(v));
+    return t - (v < (double)t);
+}
+#else
+static long wo_floor(double v)
+{
+    return (long)floor(v);
+}
+#endif
+
 static void wo_sprite(WO *o, long px0, long py0, long px1, long py1)
 {
     double tw = (wf_wz - ff_view.z) / 65536.0, ttop, tbot, k, t, t2, cs, ct, ys, s, s2, q, dum;
@@ -3461,7 +3478,7 @@ static void wo_sprite(WO *o, long px0, long py0, long px1, long py1)
         {
             long yy = (long)ys, base = o->pool + (yy - o->y0) * o->w - o->x0;
             for (x = xa; x <= xb; x++) {
-                long xs = (long)floor(cs + (x + 0.5 - ct) * q);
+                long xs = wo_floor(cs + (x + 0.5 - ct) * q);
                 if (xs < px0 || xs > px1 || !wo_pf[base + xs])
                     continue;
                 wo_put(o, x, r, wo_pa[base + xs]);
@@ -3856,8 +3873,12 @@ static void water_rows_gpu(long r0, long r1, WaterTh *t)
                 uchar id = wo_rid[r * w + x];
                 float d;
                 if (id && (wt_px(r, x, &d), wo[id - 1].dmin < d)) {
+                    /* (the game's colour of it for when the card can't; the card: the object's
+                     * own colour there, under the waves and the tint as the land's reflection) */
                     k = (t16 + bay[x & 3]) >> 4;
                     p[x] = wf_tab[k < 0 ? 0 : k > 15 ? 15 : k][wo_rc[r * w + x]];
+                    rp[x] = PORT_GL_WOBJ(port_tc_pal[wo_rc[r * w + x]]);
+                    rn[x] = p[x];
                     continue;
                 }
             }
@@ -3943,16 +3964,28 @@ void port_water_full_pass(void)
         wr_refl = port_gl_refl((int)w, (int)(wf_r0 > 0 ? wf_r0 : 0), (int)h, wr_rsky, &wr_note);
         wr_rw = w;
         if (wr_refl && wf_wz_ok && port_water_sky(&sky)) {  /* the water on the card */
-            static long wc = -1;        /* its colour: the nearest water's in the picture (the
-                                         * water's plain colour there, no haze), else the last */
-            long rr, xx;
+            static long wc = -1;        /* its colour: the near water's in the picture (the water's
+                                         * plain colour there, no haze), else the last.  Kept while
+                                         * the near water still has it: the water's texture is
+                                         * flecked with a few colours, and the one pixel first met
+                                         * changed from picture to picture as the view moved (the
+                                         * whole water flickered, seen from above in a fall);
+                                         * changed, it is the near water's commonest */
+            long rr, xx, best = -1, kept = 0;
+            ushort seen[256];
+            memset(seen, 0, sizeof seen);
             for (rr = h - 1; rr >= wf_r0 && rr >= h - h / 3; rr -= 2)
-                for (xx = w / 16; xx < w; xx += w / 8)
-                    if (sky_water[bits[rr * row + xx]] && rr >= hview_cols[xx]) {
-                        wc = bits[rr * row + xx];
-                        rr = -1;
-                        break;
+                for (xx = w / 64; xx < w; xx += w / 32) {
+                    uchar c = bits[rr * row + xx];
+                    if (sky_water[c] && rr >= hview_cols[xx]) {
+                        if (c == wc)
+                            kept = 1;
+                        if (++seen[c] > (best < 0 ? 0 : seen[best]))
+                            best = c;
                     }
+                }
+            if (!kept && best >= 0)
+                wc = best;
             double sh = ff_view.sin_h / 65536.0, ch = ff_view.cos_h / 65536.0, sp = ff_view.sin_p / 65536.0,
                    cp = ff_view.cos_p / 65536.0, sb = ff_view.sin_b / 65536.0, cb = ff_view.cos_b / 65536.0;
             float v[PORT_GL_WGPU] = {   /* as water_ray */

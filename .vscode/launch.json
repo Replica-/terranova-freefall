@@ -99,6 +99,25 @@
             "console": "integratedTerminal"
         },
         {
+            // frame pacing, logged each second to build/tnfree.log: the presents (late ones, how many
+            // refreshes each frame stayed up), the mouse's share per frame, and each game frame over
+            // 14 ms.  Mission 1; look around and walk for half a minute, then quit
+            "name": "Terra Nova: Freefall (release, pacing log, mission 1)",
+            "type": "cppvsdbg",
+            "request": "launch",
+            "preLaunchTask": "build tnfree",
+            "program": "${workspaceFolder}/build/tnfree.exe",
+            "args": ["--game", "D:\\Games\\Terra Nova Strike Force Centauri\\TN", "--cd", "D:\\Games\\Terra Nova Strike Force Centauri\\CD\\TNF108.cue", "--play", "1"],
+            "environment": [
+                { "name": "FREEFALL_PRESENT_TIMES", "value": "1" },
+                { "name": "FREEFALL_ML_TIMES", "value": "1" },
+                { "name": "FREEFALL_FRAME_TIMES", "value": "1" },
+                { "name": "FREEFALL_DEBUG_TICKS", "value": "1" }
+            ],
+            "cwd": "${workspaceFolder}/build",
+            "console": "integratedTerminal"
+        },
+        {
             // no window, no sound: boots to the main menu, saves a screenshot every 3 s to
             // build/headless/shots and quits after 20 s.  Its own config and saves in build/headless.
             "name": "Headless: boot to menu (no audio)",

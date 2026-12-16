@@ -241,6 +241,34 @@ static int glow_row(int y)
     return row_db[y] * row_db[y] < HALO_D2 || row_hz[y] * sun_low * 0.42f > 0.002f;
 }
 
+/* The sky's fill below the horizon.  Seen from high up (a drop, a jump) the land's far edge is
+ * below the horizon, and the sky's haze colour went on down to it as a flat pale band.  There the
+ * fill is the far land under the haze instead: darker and bluer the lower, whole from SKY_UNDER
+ * radians down (the same in gpuland_mix.frag.hlsl for the card's sky pixels).
+ * sky_under: row y's share of it, 0..256 (0: at or above the horizon, or the angles not known) */
+#define SKY_UNDER 0.035f
+static int sky_under(int y)
+{
+    float u, t;
+    if (port_tc_on < 2 || cam_zy <= 0)
+        return 0;
+    u = atanf((float)(y + 0.5f - cam_hh) * 65536.0f / cam_zy) - horizon_b;
+    if (u <= 0)
+        return 0;
+    t = u >= SKY_UNDER ? 1.0f : u / SKY_UNDER;
+    return (int)(t * t * (3 - 2 * t) * 256 + 0.5f);
+}
+
+static ulong sky_under_px(ulong c, int k)
+{
+    /* toward 0.60, 0.68, 0.78 of the colour */
+    ulong r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255;
+    r -= r * 102 * k >> 16;
+    g -= g * 82 * k >> 16;
+    b -= b * 56 * k >> 16;
+    return r << 16 | g << 8 | b;
+}
+
 /* the rows of part: in place, each noted pixel the picture still has to its full colour, every
  * other one 0 (the clouds first, rndsky.c: to 0xFD000000 | RGB, before the glow) */
 static void tc_part(void *arg, int part, int thread)
@@ -254,6 +282,7 @@ static void tc_part(void *arg, int part, int thread)
         ulong *o = cur + (size_t)y * W;
         const uchar *hi = port_tc_base + (size_t)y * W;
         int gr = glow_on && glow_row(y);
+        int under = sky_under(y);
         /* GPU rendering: where the card's ground shows (its mask), the full colour is not shown */
         const uint16_t *gm = tc_gpu ? port_gl_mask_any(port_tc_gl, y) : NULL;
         if (!port_tc_row[y])            /* nothing noted: the display does not look (tc_rows) */
@@ -292,6 +321,8 @@ static void tc_part(void *arg, int part, int thread)
                 o[x] = 0xFE000000u | mix(port_tc_pal[(v >> 8) & 0xFF], c, (long)((v >> 16) & 0xFF) + ((v >> 23) & 1));
             } else if (k == PORT_TC_FILL) {
                 c = gr ? glow_px(port_tc_pal[v & 0xFF], glow_at(x, y, 1)) : port_tc_pal[v & 0xFF];
+                if (under)
+                    c = sky_under_px(c, under);
                 o[x] = 0xFE000000u | (v & 0xF0000 ? port_tc_smoke_rgb(v, c) : c);    /* (the smoke over it) */
             }
             else                        /* (clouds not of the smooth kind) */
@@ -322,7 +353,8 @@ ulong *port_tc_end(const uchar **rows)
         if (key) {
             float g[PORT_GL_GLOW] = { glow_on ? 1.0f : 0.0f, (float)cam_hw, (float)cam_hh, (float)cam_zx, (float)cam_zy,
                                       sun_a, sun_b, horizon_b, sun_low, glow_r / 255.0f, glow_g / 255.0f,
-                                      glow_b / 255.0f, glow_k, tc_fog >= 0 ? 1.0f : 0.0f, 0, 0 };
+                                      glow_b / 255.0f, glow_k, tc_fog >= 0 ? 1.0f : 0.0f,
+                                      port_tc_on >= 2 && cam_zy > 0 ? 1.0f : 0.0f /* (the rows' angles known: port_tc_sun) */, 0 };
             int y;
             for (y = 0; y < cur_h; y++)
                 port_tc_sky_params(y, tc_gpu_rows + (size_t)y * PORT_GL_SKYROW);

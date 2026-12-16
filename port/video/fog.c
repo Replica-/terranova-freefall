@@ -159,6 +159,18 @@ static int fog_daylight(void)
     return (short)*(const ushort *)(sun + 2) > 0 && *(const fix *)(sun + 4) > 0x4000;
 }
 
+/* the mission's sunlight (the map's sun's light, 0 with the sun below the horizon), -1 not known:
+ * the cockpit's frame dimmed in dark missions (platform.c port_loading_set_up) */
+double port_mission_light(void)
+{
+    const uchar *sun = game_map_35BFB4 ? *(const uchar **)(game_map_35BFB4 + 0x3A) : NULL;
+    if (!sun)
+        return -1;
+    if ((short)*(const ushort *)(sun + 2) <= 0)
+        return 0;
+    return *(const fix *)(sun + 4) / 65536.0;
+}
+
 /* at the start of a sharp drawing (sharp3d.c), with the game's camera and its canvas's colour
  * table (the infrared) or NULL */
 void port_fog_begin(const void *cam, const void *clut)

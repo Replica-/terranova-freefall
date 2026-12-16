@@ -466,16 +466,29 @@ static void light_fit(const long *cnt, const uchar *clut, float fit[6])
 static int gl_draw(const FxPic *p, long x0, long y0, long w, long h, const uchar *clut, long op, int mirror,
                    long xa, long xb, long ya, long yb)
 {
-    static long cnt[256];
+    /* each picture's colours counted once (for its palette), not each time it is drawn: an
+     * explosion's pictures (up to 1024 x 1024) were counted pixel by pixel every frame */
+    static struct {
+        const FxPic *p;
+        const unsigned char *pix;
+        unsigned long pal;
+        long cnt[256];
+    } cc[64];
     float fit[6];
     grs_canvas *cv = grd_canvas;
     long x, y, row = cv->bm.row, c;
     if (clut) {
-        memset(cnt, 0, sizeof cnt);
-        for (c = 0; c < (long)p->w * p->h; c++)
-            if (p->rgba[c * 4 + 3] >= 16)
-                cnt[p->pix[c]]++;
-        light_fit(cnt, clut, fit);
+        unsigned k = (unsigned)(((uintptr_t)p >> 4) * 2654435761u) >> 26;
+        if (cc[k].p != p || cc[k].pix != p->pix || cc[k].pal != p->pal) {
+            memset(cc[k].cnt, 0, sizeof cc[k].cnt);
+            for (c = 0; c < (long)p->w * p->h; c++)
+                if (p->rgba[c * 4 + 3] >= 16)
+                    cc[k].cnt[p->pix[c]]++;
+            cc[k].p = p;
+            cc[k].pix = p->pix;
+            cc[k].pal = p->pal;
+        }
+        light_fit(cc[k].cnt, clut, fit);
     }
     if (!port_gl_fx(p->rgba, p->w, p->h, p, (float)x0, (float)y0, (float)(x0 + w), (float)(y0 + h), mirror,
                     op >= 256 ? 1.0f : op / 256.0f, clut ? fit : NULL))

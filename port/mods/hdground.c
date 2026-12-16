@@ -198,6 +198,88 @@ static int load(uint64_t key, uint8_t *d)
     return 1;
 }
 
+/* The planet's pictures read ahead, on the background thread (workers.c) while the loading screen
+ * is up (platform.c port_loading_set_up), not by the display's thread the first time it draws
+ * each one (two PNGs read, made 256 x 256 and their mipmaps: a hitch whenever a new kind of ground
+ * came into view).  Each kept until it is drawn, under the background lock */
+int port_background(void (*fn)(void *), void *arg);
+void port_background_lock(void);
+void port_background_unlock(void);
+static uint8_t *pre[0x40];              /* its picture and normals (2 x PORT_HD_BYTES) */
+static uint64_t pre_key[0x40];
+static volatile int pre_state[0x40];    /* 0 not read, 1 read, -1 the pack has none */
+static volatile int pre_busy;
+static int pre_gen = -1;
+
+static void preload_job(void *u)
+{
+    int t, g = planet_gen;
+    (void)u;
+    for (t = 0; t < nclean && g == planet_gen; t++) {
+        uint8_t *b;
+        int st;
+        if (!keyed[t] || pre_state[t])
+            continue;
+        if (!(b = malloc(2 * (size_t)PORT_HD_BYTES)))
+            break;
+        st = load(key_of[t], b) ? 1 : -1;
+        port_background_lock();
+        if (st > 0) {
+            pre[t] = b;
+            pre_key[t] = key_of[t];
+            b = NULL;
+        }
+        pre_state[t] = st;
+        port_background_unlock();
+        free(b);
+    }
+    pre_busy = 0;
+}
+
+/* the game's thread, a mission set up: the planet's pictures read on the background thread */
+void port_hd_preload(void)
+{
+    int t;
+    if (!port_ground_pack[0] || pre_busy)
+        return;
+    if (pre_gen != planet_gen) {        /* another planet's: the last one's go */
+        port_background_lock();
+        for (t = 0; t < 0x40; t++) {
+            free(pre[t]);
+            pre[t] = NULL;
+            pre_state[t] = 0;
+        }
+        port_background_unlock();
+        pre_gen = planet_gen;
+    }
+    pre_busy = 1;
+    if (!port_background(preload_job, NULL))
+        pre_busy = 0;
+}
+
+/* the planet's pictures still being read (the loading screen waits for them) */
+int port_hd_preloading(void)
+{
+    return pre_busy;
+}
+
+/* texture t's picture read ahead into buf: 1, else 0; -1 when the pack has none */
+static int pre_take(int t, uint8_t *buf)
+{
+    int r = 0;
+    port_background_lock();
+    if (pre_state[t] == 1 && pre[t] && pre_key[t] == key_of[t]) {
+        memcpy(buf, pre[t], 2 * (size_t)PORT_HD_BYTES);
+        free(pre[t]);
+        pre[t] = NULL;
+        pre_state[t] = 0;
+        r = 1;
+    } else if (pre_state[t] == -1 && pre_gen == planet_gen)
+        r = -1;
+    port_background_unlock();
+    return r;
+}
+
 static void forget_all(void)
 {
     int i;
@@ -263,7 +345,8 @@ int port_hd_slot(const void *from, uint8_t *buf, int *loaded)
         }
     if (!buf)
         return -1;
-    if (!load(key_of[t], buf)) {
+    i = pre_take(t, buf);
+    if (i < 0 || (i == 0 && !load(key_of[t], buf))) {
         tex[t].slot = -2;
         return -1;
     }

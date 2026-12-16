@@ -77,9 +77,11 @@ void port_irq_leave(void) { port_sti(); }
 #include <windows.h>
 static HANDLE game_thread_handle;
 static DWORD game_thread_tid;
+static uintptr_t game_stack_top;        /* (FREEFALL_PROFILE_SLOW: the stack read no further) */
 
 static void note_game_thread(void)
 {
+    game_stack_top = (uintptr_t)((NT_TIB *)NtCurrentTeb())->StackBase;
     game_thread_tid = GetCurrentThreadId();
     game_thread_handle = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, game_thread_tid);
 }
@@ -118,6 +120,15 @@ static unsigned long prof_total;
 static uint32_t prof_leaf_lo, prof_leaf_hi;
 static HANDLE prof_display;             /* FREEFALL_PROFILE_DISPLAY=1: the display's thread sampled instead */
 static struct { uint32_t eip, n; } prof_by[4096];
+/* FREEFALL_PROFILE_SLOW=<ms>: only the samples of the game's frames that took that long or more
+ * (port_frame_limit keeps or drops each frame's); with each, the calls it was in ("S address
+ * count": the return addresses on its stack, each counted once a sample) */
+#define PROF_FRAME 512
+#define PROF_DEPTH 12
+static int prof_slow_ms;
+static uint32_t prof_fr[PROF_FRAME][PROF_DEPTH + 1];
+static volatile int prof_fr_n;
+static struct { uint32_t eip, n; } prof_stack[16384];
 
 static void prof_add(void *table, uint32_t size, uint32_t eip)
 {
@@ -163,7 +174,19 @@ static int SDLCALL prof_thread(void *arg)
         HANDLE th = prof_display ? prof_display : game_thread_handle;
         if (th && (prof_display || !paused) && SuspendThread(th) != (DWORD)-1) {
             c.ContextFlags = CONTEXT_CONTROL;
-            if (GetThreadContext(th, &c)) {
+            if (prof_slow_ms && GetThreadContext(th, &c)) {
+                int k = prof_fr_n, i, d = 0;
+                if (k < PROF_FRAME) {
+                    const uint32_t *st = (const uint32_t *)(uintptr_t)c.Esp;
+                    prof_fr[k][d++] = c.Eip;
+                    for (i = 0; i < 2048 && d <= PROF_DEPTH && (uintptr_t)(st + i + 1) <= game_stack_top; i++)
+                        if (prof_ret(st[i]))
+                            prof_fr[k][d++] = st[i];
+                    if (d <= PROF_DEPTH)
+                        prof_fr[k][d] = 0;
+                    prof_fr_n = k + 1;
+                }
+            } else if (GetThreadContext(th, &c)) {
                 prof_add(prof, PROF_MAX, c.Eip);
                 prof_total++;
                 if (c.Eip >= prof_leaf_lo && c.Eip < prof_leaf_hi)
@@ -179,6 +202,28 @@ static int SDLCALL prof_thread(void *arg)
 static int prof_cmp(const void *a, const void *b)
 {
     return (int)((const uint32_t *)b)[1] - (int)((const uint32_t *)a)[1];
+}
+
+/* port_frame_limit: the frame that ends took ms; its samples kept when it was a slow one */
+static void prof_frame_end(double ms)
+{
+    int k = prof_fr_n, i, j, d;
+    if (!prof_slow_ms)
+        return;
+    if (ms >= prof_slow_ms)
+        for (i = 0; i < k; i++) {
+            prof_add(prof, PROF_MAX, prof_fr[i][0]);
+            prof_total++;
+            if (prof_fr[i][0] >= prof_leaf_lo && prof_fr[i][0] < prof_leaf_hi && prof_fr[i][1])
+                prof_add(prof_by, 4096, prof_fr[i][1]);     /* (FREEFALL_PROFILE_LEAF: its caller) */
+            for (d = 1; d <= PROF_DEPTH && prof_fr[i][d]; d++) {
+                for (j = 1; j < d && prof_fr[i][j] != prof_fr[i][d]; j++)
+                    ;
+                if (j == d)             /* (a recursion's counted once) */
+                    prof_add(prof_stack, 16384, prof_fr[i][d]);
+            }
+        }
+    prof_fr_n = 0;
 }
 
 static void prof_write(void)
@@ -197,6 +242,9 @@ static void prof_write(void)
     qsort(prof_by, 4096, sizeof prof_by[0], prof_cmp);
     for (i = 0; i < 4096 && prof_by[i].n; i++)
         fprintf(f, "C %08X %u\n", prof_by[i].eip, prof_by[i].n);
+    qsort(prof_stack, 16384, sizeof prof_stack[0], prof_cmp);
+    for (i = 0; i < 16384 && prof_stack[i].n; i++)
+        fprintf(f, "S %08X %u\n", prof_stack[i].eip, prof_stack[i].n);
     fclose(f);
 }
 #else
@@ -470,6 +518,109 @@ volatile int port_options_held;
  * then counts the last part step too (src/edms/ff_ftl.c; docs/BUGS.md G4) */
 int port_highfps_fix;
 
+static uint64_t *frame_work_from;
+
+/* The loading screen: from the mission's loading (ffmain.c FFLoadMission) until it is set up
+ * (MissionSetup) and its first frames have been drawn, three frames in a row quickly (the first
+ * ones make the port's own things for the mission: the cockpit's pictures, the sun's light, the
+ * graphics card's), and the ground pack's pictures read (hdground.c); then it fades out.  The
+ * window's thread draws it, the game's being busy.  (Not in the frame comparisons.) */
+static volatile int load_state;         /* 0 none, 1 loading, 2 set up: its first frames */
+static volatile uint64_t load_t0, load_end_us;
+static int load_quick;
+static volatile int load_shown;         /* pictures the window laid out under it since the set-up */
+static volatile int load_gl;            /* ... with the main view's GPU ground drawn */
+static volatile uint64_t load_frame_us; /* the game's last frame (port_frame_limit): while loading the
+                                         * strip shows only when they stop (the loading itself, not
+                                         * the briefing's screens that follow it) */
+static uint64_t load_setup_us;
+#define LOAD_FADE_US 400000
+
+void port_loading_begin(void)
+{
+    if (port_lockstep)
+        return;
+    load_t0 = port_now_us();
+    load_end_us = 0;
+    load_quick = 0;
+    SDL_MemoryBarrierRelease();
+    load_state = 1;
+}
+
+/* the cockpit pack's frame in a dark mission: its colours times ck_dim / 256, the console's screens
+ * (hl_scr) and what the HUD draws not (the displays as bright as by day); set at each mission's
+ * set-up from its sunlight (FREEFALL_HUD_DIM=<0..1>: this share instead) */
+static volatile int ck_dim = 256;
+
+static void ck_dim_set(void)
+{
+    double port_mission_light(void);
+    const char *e = SDL_getenv("FREEFALL_HUD_DIM");
+    double L = port_mission_light(), k;
+    if (e)
+        k = SDL_atof(e);
+    else if (L < 0)
+        k = 1;
+    else                                /* (by day 0.5 and more: as it is; night's 0.2 and less: 35%) */
+        k = L >= 0.5 ? 1 : L <= 0.2 ? 0.35 : 0.35 + (L - 0.2) / 0.3 * 0.65;
+    k = k < 0.1 ? 0.1 : k > 1 ? 1 : k;
+    ck_dim = (int)(k * 256 + 0.5);
+    port_log("Cockpit frame: %.0f%% bright (the mission's sunlight %.2f)\n", k * 100, L);
+}
+
+/* (the grey metal dimmed, the art's lit colours not: the bars' segments, the clock's and the
+ * thermometer's digits, the lit tabs and buttons are the pack's own art where the HUD left the
+ * game's alone; by the colour's strength, all of it dimmed at 40 and less, none at 100 and more) */
+static inline uint32_t ck_dimmed(uint32_t c, int k)
+{
+    int r = c >> 16 & 0xFF, g = c >> 8 & 0xFF, b = c & 0xFF;
+    int hi = r > g ? (r > b ? r : b) : (g > b ? g : b), lo = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    int ch = hi - lo;
+    if (ch >= 100)
+        return c & 0xFFFFFF;
+    if (ch > 40)
+        k += (256 - k) * (ch - 40) / 60;
+    return (uint32_t)(r * k >> 8) << 16 | (uint32_t)(g * k >> 8) << 8 | (uint32_t)(b * k >> 8);
+}
+
+void port_loading_set_up(void)
+{
+    void port_hd_preload(void);
+    ck_dim_set();
+    if (load_state != 1)
+        return;
+    port_hd_preload();                  /* (the ground pack's pictures, on the background thread) */
+    load_quick = 0;
+    load_shown = load_gl = 0;
+    load_setup_us = port_now_us();
+    load_state = 2;
+}
+
+/* port_frame_limit: a frame's work took us */
+static void loading_frame(uint64_t us)
+{
+    int port_hd_preloading(void);
+    uint64_t now = port_now_us();
+    load_frame_us = now;
+    if (!load_state)
+        return;
+    if (load_state == 2) {
+        load_quick = us < 50000 ? load_quick + 1 : 0;
+        /* (the card's first picture makes its pipelines: not with the game on the screen; at most
+         * 8 s after the set-up, the main view perhaps not a 3D one) */
+        if ((load_quick >= 3 && load_shown >= 3 && (port_gl != 1 || load_gl >= 2) && !port_hd_preloading()) ||
+            now - load_setup_us > 8000000)
+            load_state = 0;
+    }
+    /* (no limit while loading: the campaign loads a mission before its briefing and outfitting,
+     * and the strip shows only while the game's frames stop, loading_screen; a 30 s limit ran out
+     * in a long briefing and left the mission's first frames uncovered) */
+    if (!load_state) {
+        load_end_us = now;
+        port_log("Loading screen: %.1f s\n", (now - load_t0) / 1e6);
+    }
+}
+
 void port_frame_limit(void)
 {
     static uint64_t next, seen_last;
@@ -477,6 +628,24 @@ void port_frame_limit(void)
     int mission_frame = seen != seen_last;  /* the mission's controls ran in this frame */
 
     seen_last = seen;
+    {   /* FREEFALL_FRAME_TIMES=1: each game frame whose own work (from the end of the last one's
+         * wait) took 14 ms or more, with its sharp 3D's part */
+        static int on = -1;
+        static uint64_t work_from;
+        extern volatile unsigned port_s3d_us;
+        uint64_t t = port_now_us();
+        if (on < 0)
+            on = SDL_getenv("FREEFALL_FRAME_TIMES") != NULL;
+        if (on && work_from && t - work_from >= 14000)
+            port_log("slow frame %lu: %.1f ms (sharp 3D %.1f ms)\n", game_frames, (t - work_from) / 1000.0,
+                     port_s3d_us / 1000.0);
+#ifdef _WIN32
+        /* (FREEFALL_PROFILE_SLOW: not the mission's first frames, its loading) */
+        prof_frame_end(work_from && game_frames > 10 ? (t - work_from) / 1000.0 : 0);
+#endif
+        frame_work_from = &work_from;
+        loading_frame(work_from ? t - work_from : 0);
+    }
     pace_tick = frame_tick;
     pace_n = frame_n;
     SDL_MemoryBarrierRelease();
@@ -490,8 +659,11 @@ void port_frame_limit(void)
     {
         extern long port_play_mission;
         void port_play_frame(void);
-        if (port_play_mission)          /* --play N: straight into the mission (lockstep.c) */
+        if (port_play_mission) {        /* --play N: straight into the mission (lockstep.c) */
+            void port_autosave_test_frame(void);
             port_play_frame();
+            port_autosave_test_frame(); /* (FREEFALL_AUTOSAVE_TEST, autosave.c) */
+        }
     }
     if (port_options_open) {            /* the options screen: the mission stands still */
         extern unsigned long tn_ticks, game_last_tick;
@@ -554,6 +726,8 @@ void port_frame_limit(void)
             next += (uint64_t)port_frame_us;
         }
     }
+    if (frame_work_from)                /* (FREEFALL_FRAME_TIMES: the next frame's work from here) */
+        *frame_work_from = port_now_us();
     {                                   /* the frame's time to the millisecond (timer.c, P55) */
         int was = port_irq_save();
         port_tick_sync();
@@ -1033,7 +1207,7 @@ static SDL_Texture *ckp_tex;
 static int ckp_tw, ckp_th;
 static struct {
     unsigned serial, pal, f;
-    int xh0, ok;
+    int xh0, ok, dim;
     double hit;
 } ckp_made;
 /* ... "Helmet motion" with the layered helmet (ckp.parts): the frame (the screen, the picture,
@@ -2020,6 +2194,7 @@ typedef struct {
     void *pixels;
     int pitch, tpitch, w, h, E, cw, s, xh0, paused;
     double hit;                         /* the hit's static: 1 full */
+    int dim;                            /* the frame's colours times dim / 256 (ck_dim) */
     uint32_t seed;
     /* pixels: the picture's copy (lay_copy_of); not full: only the rows whose screen row changed
      * (rowchg) or that the frame's view, its popup touch (fy0 .. fy1 - 1) are made, each noted in
@@ -2071,7 +2246,7 @@ static void ckp_rows(void *arg, int part, int thread)
         if (rw->hit > 0 && hl_scr)      /* these rows of the screens in static? */
             for (j = 0; j < s; j++)
                 stat[j] = (hl_hash((uint32_t)(Y * s + j), 0x51A7u, rw->seed) & 0xFFFF) < (uint32_t)(65536 * 0.35 * rw->hit);
-        if (rw->hit > 0 && f && f->goggles)     /* the goggles' screens on this row (less a pixel) */
+        if ((rw->hit > 0 || rw->dim < 256) && f && f->goggles)  /* the goggles' screens on this row (less a pixel) */
             for (i = 0; i < f->cov_n; i++)
                 if (Y > f->cov[i][1] && Y < f->cov[i][3] - 1) {
                     gx0[ng] = f->cov[i][0] + 1;
@@ -2109,10 +2284,14 @@ static void ckp_rows(void *arg, int part, int thread)
                 size_t kf = (size_t)R * FW + (size_t)C * s;
                 uint32_t *d = (uint32_t *)((uint8_t *)rw->pixels + (size_t)R * rw->tpitch) + (size_t)C * s;
                 for (i = 0; i < s; i++) {
-                    int val = show ? pk[i] : 0, X = C * s + i;
-                    if (stat[j] && !tipc && ((hl_scr && hl_scr[kf + i]) || gs))   /* static on a screen */
+                    int val = show ? pk[i] : 0, X = C * s + i, scr = (hl_scr && hl_scr[kf + i]) || gs;
+                    if (stat[j] && !tipc && scr) {  /* static on a screen */
                         val = hl_static[(hl_hash((uint32_t)(X / (5 * s)), (uint32_t)R, rw->seed) & 0xFF) < 115 ? 0 : 1];
-                    d[i] = val ? 0xFF000000u | disp32[val] : 0;
+                        d[i] = val ? 0xFF000000u | disp32[val] : 0;
+                    } else if (val && rw->dim < 256 && !scr && !tipc)   /* the frame in a dark mission */
+                        d[i] = 0xFF000000u | ck_dimmed(disp32[val], rw->dim);
+                    else
+                        d[i] = val ? 0xFF000000u | disp32[val] : 0;
                 }
             }
         }
@@ -2124,7 +2303,7 @@ static void ckp_rows(void *arg, int part, int thread)
 static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3d_frame *f, int E,
                       int tw, int th)
 {
-    int cw = ckp.pw, s = ckp.s, y, same, part_ok, xh0 = f ? ck.xh0 : 0, TW = cw * s;
+    int cw = ckp.pw, s = ckp.s, y, same, part_ok, xh0 = f ? ck.xh0 : 0, TW = cw * s, c_dim_used = ck_dim;
     static uint8_t ckp_rowchg[2048], ckp_dirty[2048];   /* the screen's rows changed, the rows made */
     double hit = 0;
     unsigned long hit_t = 0;
@@ -2138,10 +2317,10 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
         port_helmet_get(&hs);
         hit = hs.hit;
         hit_t = hs.t;
-        if (hit > 0) {
+        if (hit > 0)
             hl_make_static();
+        if (hit > 0 || c_dim_used < 256)        /* (the screens: their static, kept bright in the dark) */
             hl_make_screens(cw * s, h * s, s);
-        }
     }
     if (ckp_tex && (ckp_tw != TW || ckp_th != h * s)) {
         SDL_DestroyTexture(ckp_tex);
@@ -2159,7 +2338,7 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
     }
     /* all of it made again, or only the rows that changed (with the frame: its view's) */
     part_ok = ckp_made.ok && ckp_made.serial == ckp.serial && ckp_made.pal == disp32_serial &&
-              ckp_made.xh0 == xh0 && hit <= 0 && ckp_made.hit <= 0 && h <= 2048;
+              ckp_made.xh0 == xh0 && hit <= 0 && ckp_made.hit <= 0 && ckp_made.dim == c_dim_used && h <= 2048;
     same = part_ok && ckp_made.f == fs;
     for (y = 0; y < h; y++) {           /* the screen as last time? (and keep it) */
         int chg = memcmp(ckp_scr + (size_t)y * w, src + (size_t)y * pitch, w) != 0;
@@ -2207,6 +2386,7 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
             c.xh0 = xh0;
             c.paused = port_game_paused();
             c.hit = hit;
+            c.dim = c_dim_used;
             /* its pattern by the game's time, not drawn again at each refresh: the same pictures
              * on every run (lockstep, tools/baseline.py), a new pattern each game frame */
             c.seed = hl_hash((uint32_t)hit_t, 0x7F4A7C15u, 0x2545F491u);
@@ -2225,6 +2405,7 @@ static void ckp_layer(int w, int h, int pitch, const uint8_t *src, const port_s3
         ckp_made.f = fs;
         ckp_made.xh0 = xh0;
         ckp_made.hit = hit;
+        ckp_made.dim = c_dim_used;
     }
     SDL_RenderTexture(renderer, ckp_tex, NULL, &r);
 }
@@ -2301,6 +2482,7 @@ static struct {
     SDL_Texture *htex;                  /* the hidden art (W x np H) */
     SDL_Texture *btex;                  /* the border ((W + 2 bb) x (H + 2 bb)) */
     unsigned hpal;                      /* ... in these colours */
+    int hdim;                           /* ... dimmed this much (ck_dim) */
     uint8_t used[256];                  /* the colours the hidden art and the border have */
     uint32_t hcol[256];                 /* ... as they were made in */
     int filled;                         /* the textures have been made in colours (hcol) */
@@ -2473,14 +2655,14 @@ static int hlp_make(int W, int H)
     }
     if (!hlp.htex)
         return 0;
-    if (hlp.hpal != disp32_serial) {    /* the hidden art in the colours shown */
+    if (hlp.hpal != disp32_serial || hlp.hdim != ck_dim) {      /* the hidden art in the colours shown */
         void *pixels;
-        int tpitch, y, x, c;
+        int tpitch, y, x, c, k = ck_dim;
         /* (only when a colour it has changed: the game's palette changes each frame, its animated
          * colours, and the art made again each time was 4 ms of the display's work) */
         for (c = 1; c < 256 && (!hlp.used[c] || hlp.hcol[c] == disp32[c]); c++)
             ;
-        if (c == 256 && hlp.filled) {
+        if (c == 256 && hlp.filled && hlp.hdim == k) {
             hlp.hpal = disp32_serial;
             return 1;
         }
@@ -2490,7 +2672,7 @@ static int hlp_make(int W, int H)
             const uint8_t *h = ckp.hidden + (size_t)y * W;
             uint32_t *d = (uint32_t *)((uint8_t *)pixels + (size_t)y * tpitch);
             for (x = 0; x < W; x++)
-                d[x] = h[x] ? 0xFF000000u | disp32[h[x]] : 0;
+                d[x] = h[x] ? 0xFF000000u | ck_dimmed(disp32[h[x]], k) : 0;
         }
         SDL_UnlockTexture(hlp.htex);
         if (hlp.btex && SDL_LockTexture(hlp.btex, NULL, &pixels, &tpitch)) {
@@ -2498,13 +2680,14 @@ static int hlp_make(int W, int H)
                 const uint8_t *h = ckp.border + (size_t)y * BW;
                 uint32_t *d = (uint32_t *)((uint8_t *)pixels + (size_t)y * tpitch);
                 for (x = 0; x < BW; x++)
-                    d[x] = h[x] ? 0xFF000000u | disp32[h[x]] : 0;
+                    d[x] = h[x] ? 0xFF000000u | ck_dimmed(disp32[h[x]], k) : 0;
             }
             SDL_UnlockTexture(hlp.btex);
         }
         memcpy(hlp.hcol, disp32, sizeof hlp.hcol);
         hlp.filled = 1;
         hlp.hpal = disp32_serial;
+        hlp.hdim = k;
     }
     return 1;
 }
@@ -3271,8 +3454,11 @@ static SDL_Texture *sharp3d_compose_now(int w, int h, int pitch, const uint8_t *
     pt_start(PT_GL);
     /* the GPU ground (gpuland.c): drawn for this very picture (at the end of its layout: until
      * then the window shows the one before, with its own) */
-    if (port_gl == 1 && fs[0] && lay_mode != LAY_START)
+    if (port_gl == 1 && fs[0] && lay_mode != LAY_START) {
         port_gl_render(renderer, fs[0]->gl, disp32);
+        if (load_state == 2)
+            load_gl++;
+    }
     if (port_gl == 1 && port_gl_sides() && lay_mode != LAY_START) {    /* ... and the side screens' (their own views) */
         int v;
         for (v = 1; v < PORT_S3D_SLOTS; v++)
@@ -3557,6 +3743,69 @@ int port_renderer_switching(void)
     return port_screen_gpu_wanted() != renderer_gpu;
 }
 
+/* the loading screen's share of the window (1 all of it, 0 none: fading out after) */
+static float loading_alpha(void)
+{
+    uint64_t e = load_end_us, now;
+    if (load_state)
+        return 1;
+    now = port_now_us();
+    return e && now - e < LOAD_FADE_US ? 1 - (float)(now - e) / LOAD_FADE_US : 0;
+}
+
+/* while the mission loads the game's own pictures show (the deployment's), the words and the bar
+ * on a dark strip along the window's bottom; once it is set up (its first frames, slow and
+ * unsettled) all of the window black under them, then fading out */
+static void loading_screen(int ww, int wh)
+{
+    static const char text[] = "LOADING MISSION";
+    float a = loading_alpha(), s, tw, bw, bh, x, y, p, strip;
+    uint64_t now = port_now_us();
+    SDL_FRect r;
+    if (a <= 0 || ww <= 0 || wh <= 0 || port_movies_open > 0)  /* (never over a movie: the deployment's) */
+        return;
+    if (load_state == 1 && now - load_frame_us < 300000)   /* (the game's frames going: not loading now) */
+        return;
+    s = SDL_floorf(wh / 540.0f);
+    s = s < 1 ? 1 : s > 4 ? 4 : s;
+    strip = 22 * s;
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    if (load_state == 1) {              /* (the game's pictures above: a strip at the bottom) */
+        r.x = 0;
+        r.y = wh - strip;
+        r.w = (float)ww;
+        r.h = strip;
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 200);
+        SDL_RenderFillRect(renderer, &r);
+    } else {
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, (Uint8)(255 * a));
+        SDL_RenderFillRect(renderer, NULL);
+    }
+    tw = (sizeof text - 1) * 8 * s;
+    x = SDL_floorf((ww - tw) / 2);
+    y = wh - strip + 4 * s;
+    SDL_SetRenderScale(renderer, s, s);
+    SDL_SetRenderDrawColor(renderer, 150, 205, 255, (Uint8)(255 * a));
+    SDL_RenderDebugText(renderer, x / s, y / s, text);
+    SDL_SetRenderScale(renderer, 1, 1);
+    /* a bar under it, a light running along it (no way to tell how far the loading is) */
+    bw = SDL_floorf(tw * 1.1f);
+    bh = SDL_floorf(s * 1.5f);
+    r.x = SDL_floorf((ww - bw) / 2);
+    r.y = y + 11 * s;
+    r.w = bw;
+    r.h = bh;
+    SDL_SetRenderDrawColor(renderer, 40, 60, 80, (Uint8)(255 * a));
+    SDL_RenderFillRect(renderer, &r);
+    p = (float)((now - load_t0) % 1600000) / 1600000.0f;
+    p = p < 0.5f ? p * 2 : 2 - p * 2;   /* (back and forth) */
+    r.w = SDL_floorf(bw * 0.25f);
+    r.x += SDL_floorf((bw - r.w) * p);
+    SDL_SetRenderDrawColor(renderer, 150, 205, 255, (Uint8)(255 * a));
+    SDL_RenderFillRect(renderer, &r);
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+}
+
 static void present(void)
 {
     int w = port_video.w, h = port_video.h, pitch = port_video.pitch, ww, wh, x, y, menu_wide;
@@ -3566,6 +3815,8 @@ static void present(void)
         make_renderer();
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
+    /* (while the mission loads the game's own pictures are laid out as ever, the deployment's: the
+     * loading screen only a strip at the bottom, loading_screen) */
     if (w > 0 && h > 0 && pitch > 0 && start + (uint64_t)pitch * (h - 1) + w <= PORT_VRAM_KB * 1024u) {
         void *pixels;
         int tpitch;
@@ -3743,6 +3994,10 @@ static void present(void)
         if (port_show_fps || port_bench)
             fps_meter(ww, wh);
         port_options_render(renderer, &dst_rect);
+        if (load_state == 2)            /* (the window's own first pictures of it made under the
+                                         * loading screen: the cockpit's, the card's) */
+            load_shown++;
+        loading_screen(ww, wh);         /* (over all of it, then fading out) */
         if (shot_prefix && port_now_us() >= shot_next) {
             shot_next = port_now_us() + shot_every;
             if (port_options_open || port_missions_open || port_ms_fading || port_game_options_up || shot_window) {
@@ -4735,7 +4990,7 @@ static void display_step(void)
         on = SDL_getenv("FREEFALL_LAYOUT") && !strcmp(SDL_getenv("FREEFALL_LAYOUT"), "1");  /* (off by default) */
     if (!on || port_lockstep) {         /* all at once, as before */
         lay_drop();
-        if (!pace_next()) {
+        if (!pace_next() && loading_alpha() <= 0) {
             SDL_SetAtomicInt(&in_present, 0);   /* (no new frame: the last stays up) */
             port_sleep_us(500);
             return;
@@ -4858,7 +5113,9 @@ int port_run(game_entry fn, int argc, char **argv)
         SDL_Thread *pt;
         if (SDL_getenv("FREEFALL_PROFILE_DISPLAY"))
             prof_display = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, GetCurrentThreadId());
-        pt = SDL_CreateThread(prof_thread, "profile", NULL);
+        else if (SDL_getenv("FREEFALL_PROFILE_SLOW"))
+            prof_slow_ms = SDL_atoi(SDL_getenv("FREEFALL_PROFILE_SLOW"));
+        pt =SDL_CreateThread(prof_thread, "profile", NULL);
         if (pt)
             SDL_DetachThread(pt);
         atexit(prof_write);             /* (the game may end with exit()) */
@@ -4875,6 +5132,12 @@ int port_run(game_entry fn, int argc, char **argv)
     /* the window's thread ahead of the drawing threads, which have every core but one: it waited
      * for a turn and missed refreshes (P59) */
     SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
+#ifdef _WIN32
+    /* the whole game ahead of other programs' threads: busy background programs took the game
+     * thread's and its workers' turns and frames missed refreshes (FREEFALL_PRIORITY=0: normal) */
+    if (!SDL_getenv("FREEFALL_PRIORITY") || SDL_atoi(SDL_getenv("FREEFALL_PRIORITY")))
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+#endif
 
     while (!game_done) {
         SDL_Event e;

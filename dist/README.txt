@@ -49,7 +49,7 @@ INSTALLING
      GOG:   C:\GOG Games\Terra Nova
    The folder is remembered.
 4. After the intro movies, at the game's menu, Freefall asks how you want
-   to play: Freefall (recommended: the best way to play, every
+   to play: Replica (recommended: the best way to play, every
    improvement on), Vanilla+ (modern controls, the classic 3D at 2x,
    60 fps) or Classic (the original game).
    You can change it any time on the options screen.
@@ -61,7 +61,7 @@ line does too, and Freefall remembers it for the next start).
 The Freefall Mod Pack comes with Freefall, in the Mods folder as
 Freefall.zip: the cockpit and the goggles painted for 16:9 for every suit,
 your suit's arms holding its weapons, new explosions and deaths, trees,
-bushes and rocks. The Freefall preset uses it; Vanilla+ and Classic show
+bushes and rocks. The Replica preset uses it; Vanilla+ and Classic show
 the game's own art. You can also choose it on the options screen's Mods
 page (Mod set). Leave it in Mods as it is, without unzipping it.
 
@@ -130,13 +130,13 @@ The Display, Distance & Detail and Cockpit & Maps pages show a picture of
 the game with the setting under the pointer, or the one you chose.
 
 The first time the game's menu shows, Freefall asks how you want to play:
-Freefall (recommended), Vanilla+ or Classic, side by side with a picture of
+Replica (recommended), Vanilla+ or Classic, side by side with a picture of
 each and what it changes (Left/Right and Enter, or click anywhere on a
 card; it plays the sound of the outfitting's Review Video Briefing). Until you
 choose, everything is off (Classic). Change it any time with Preset.
 
 The left column:
-  Preset              Freefall (recommended), Vanilla+ or Classic, see the
+  Preset              Replica (recommended), Vanilla+ or Classic, see the
                       list below. Custom lights up once you change any of
                       the options a preset sets; choose a preset again to
                       go back to it. While something the preset turned on
@@ -159,10 +159,11 @@ The left column:
                       time, in the window's top right corner (also a key
                       you can set in Key bindings).
 
-What the presets set (Fullscreen, Mouse sensitivity, Invert mouse, keys,
-Filters, Show FPS and Music stay as you set them):
+What the presets set (with Classic and Vanilla+: Fullscreen, Mouse
+sensitivity, Invert mouse, keys, Filters, Show FPS and Music stay as you set
+them; Replica sets those too, see under the table):
 
-                       Classic      Vanilla+         Freefall
+                       Classic      Vanilla+         Replica
   Frame rate           25 fps       60 fps           60 fps
   Controls style       Classic      Advanced         Advanced
   Auto-aim             20 px        5 px             5 px
@@ -172,17 +173,22 @@ Filters, Show FPS and Music stay as you set them):
   Head view cone       Off          On               On
   Show enemies         Off          Off              On
     without MFD
+  Radar without MFD    (as set)     (as set)         Off
   3D resolution        Classic      2x               4x
   Widescreen           Off          Off              On
-  Scaling              Fit          Fit              Sharp
+  Scaling              Fit          Fit              Fit
   Anti-aliasing        Off          Off              FXAA
+  GPU rendering,       (as set)     (as set)         On
+    Special FX, Shadows,
+    Ground variety,
+    Daylight
   Terrain distance     Classic      High             High
   Object distance      Classic      Far              Farthest
   Enemy distance       Classic      Classic          Far
   Fog                  Off          On               On
   Terrain smoothing    Off          Off              On
-  True colour          Off          Off              On
-  Water reflection     Low          Medium           Medium
+  True colour          Off          Off              On + sun glow
+  Water reflection     Low          Medium           High
   Water ripples        Off          On               On
   Water effects        Off          On               On
   Map smoothing        Off          Off              Off
@@ -193,12 +199,20 @@ Filters, Show FPS and Music stay as you set them):
   Movie size           Classic      Classic          Classic
   Mod set              Off          Off              Freefall (the
                                                      Freefall Mod Pack,
-                                                     Mods\Freefall.zip)
+                                                     Mods\Freefall.zip),
+                                                     the ground from the
+                                                     HDGround mod when it
+                                                     is in Mods
   Dynamic helmet       Off          Off              On
   Music pack           Off          Off              Freefall-MP3 (the
                                                      Freefall Music pack,
                                                      see FREEFALL MUSIC;
                                                      else Off)
+
+Replica also sets: Fullscreen On, Mouse sensitivity 100%, Invert mouse Off,
+the mouse's turn at most 540 degrees a second, Show FPS Off, Music General
+MIDI, SoundFont gm.dls and Mission select Reached. (Replica was called
+Freefall before; --preset freefall still chooses it.)
 
 An option that needs another one shows grey until that one is on.
 
@@ -362,7 +376,7 @@ An option that needs another one shows grey until that one is on.
                         Off or On: in the goggles with the side screens
                         hidden (Tab), the enemies the middle screen's map
                         shows are drawn around your mark at the map's scale
-                        (no map, no squad). On in the Freefall preset.
+                        (no map, no squad). On in the Replica preset.
                         Grey while Radar without MFD is on.
     Map smoothing       Off (the game's) or On (smooth coasts, roads and
                         hills, the game's flat colours); needs 3D
@@ -394,7 +408,7 @@ An option that needs another one shows grey until that one is on.
     Music pack          OGG or MP3 music in place of the game's music, a
                         folder or a zip in the Music folder (see
                         Music\README.txt). Freefall-MP3 is the Freefall
-                        Music pack (see FREEFALL MUSIC); the Freefall preset
+                        Music pack (see FREEFALL MUSIC); the Replica preset
                         chooses it, Vanilla+ and Classic choose Off (the
                         game's own music). Mod sets never change it.
     Smooth videos       Off or 30 fps: the movies at 30 pictures a second
@@ -457,6 +471,15 @@ Ground detail Excellent. Change them there as in the original. Loading a
 saved game keeps your Resolution and detail settings (the original put back
 the ones saved with the game).
 
+AUTOSAVE: the campaign saves itself after every mission and after every
+cutscene, into the game's own Save / Load list as "AUTOSAVE MISSION" or
+"AUTOSAVE CUTSCENE", so you load one like any other saved game. The three
+newest autosaves are kept: they take three slots from the bottom of the list
+up (9, 8, 7), the oldest overwritten each time, and a slot holding your own
+saved game is never used (they move further up past it). Saving over an
+autosave makes that slot yours. Saves\autosave.ini remembers which slots are
+autosaves.
+
 Two fixes to the original game are always on:
 - Units move at the speed the game intends, smoothly, at every frame rate. The
   original's physics clock made them about a third faster at 25 to 32 frames
@@ -508,7 +531,7 @@ FREEFALL MUSIC
 --------------
 Freefall comes with the Freefall Music pack (Music\Freefall-MP3.zip): the
 game's music recorded as MP3 by Rich "Weeds" Nagel (http://www.richnagel.net),
-shared with his permission. The Freefall preset plays it; Vanilla+ and
+shared with his permission. The Replica preset plays it; Vanilla+ and
 Classic play the game's own music, as the Music line sets it. Choose it or
 Off any time on the options screen's Music & Movies page, Music pack. Keep
 the zip as it is: Freefall reads it without unzipping.
@@ -566,7 +589,7 @@ COMMAND LINE AND tnfree.ini
                    (Sound Blaster 16 FM), opl2 (AdLib FM) or off
   --fps N          at most N frames a second (default 25; 0 = no limit)
   --mouselook      Advanced controls
-  --preset P       choose a preset at start: classic, vanilla+ or freefall
+  --preset P       choose a preset at start: classic, vanilla+ or replica
                    (saved, as choosing it on the options screen)
   --mission N      New Campaign starts at mission N (see STARTING AT A
                    MISSION)

@@ -61,6 +61,10 @@ int port_async_add(void (*fn)(void *arg, int part, int thread), void *arg, int n
 void port_async_start(void);
 int port_async_busy(void);
 void port_async_wait(void);
+/* a job on a thread of its own while the caller goes on (workers.c): 0 when the queue is full */
+int port_background(void (*fn)(void *), void *arg);
+void port_background_lock(void);
+void port_background_unlock(void);
 
 /* diagnostics */
 void port_stub_hit(const char *name, unsigned long addr, const char *library);

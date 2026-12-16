@@ -126,6 +126,30 @@ static void auto_target_camera(void)
     uchar m = hud_views[0].mode, was = prev;
     int fresh = targ_current != last;
 
+    {   /* FREEFALL_TARGET_TEST=1 (testing the target camera without a mouse): with no target, the
+         * nearest unit or object of the kinds the player may target, whatever its distance */
+        static int on = -1;
+        if (on < 0)
+            on = getenv("FREEFALL_TARGET_TEST") != NULL;
+        if (on && !targ_current && game_player_entity) {
+            long i, best = 0;
+            fix bd = 0x7FFFFFFF;
+            for (i = 1; i < (long)(sizeof game_entities / sizeof game_entities[0]) && i < 0x7FFF; i++) {
+                const GameEntity *e = &game_entities[i];
+                fix d;
+                /* (targ_ok's kinds, not its sensor range: a unit not the player's own kinds, an object) */
+                if (i == game_player_entity || !((e->cls == 1 && e->type > 2 && e->type != 0xD) ||
+                                                 (e->cls == 3 && e->type != 0 && e->type != 1 && e->type != 7)))
+                    continue;
+                d = fix_fast_pyth_dist(game_entities[i].x - game_entities[game_player_entity].x,
+                                       game_entities[i].y - game_entities[game_player_entity].y);
+                if (d < bd)
+                    bd = d, best = i;
+            }
+            if (best)
+                targ_current = (short)best;     /* (not helm_262D4C: out of the sensors' range too) */
+        }
+    }
     last = targ_current;
     prev = m;
     if (!port_auto_targcam || !targ_current || targcam_busy(m))

@@ -143,71 +143,69 @@ static void far_square(long gx, long gy, long s, long r)
 #define FAR_SKIRT 8.0f                  /* the skirts' depth a square of the step (height units; 48 hung
                                          * walls over the water past every coast, mission 38) */
 typedef struct {
-    struct {
-        long cx, cy, band0, band_end, band[6][3], bv, storm, ntex;
-        const void *tex0, *haze, *ltab, *map;
-    } key;
+    long cx, cy, band0, band_end, band[6][3], bv, storm, ntex;
+    const void *tex0, *haze, *ltab, *map;
+} FarKey;
+typedef struct {
+    FarKey key;
     unsigned gen;
     unsigned long age;                  /* pictures since it was made */
     uchar tused[64], lused[16];
     long blast[FAR_BLASTS][2];
     int nblast;
 } FarKept;
+/* a mesh made on the background thread (port_background): state 0 none, 1 queued or being made,
+ * 2 made (its FarKept's to take it up, under port_background_lock) */
+typedef struct {
+    FarKept out;
+    FarKey key;
+    long haze_r[512];
+    unsigned keep[8];                   /* (the meshes not to be made over: the views' own) */
+    volatile int state;
+} FarJob;
 static FarKept fks[4];                  /* each view's (gpuland.c: the main view, the side screens) */
+static FarJob fjs[4];
 int port_gl_cur_view(void);
+int port_background(void (*fn)(void *), void *arg);    /* workers.c */
+void port_background_lock(void);
+void port_background_unlock(void);
 #define fk (fks[port_gl_cur_view() & 3])
 
-static int far_kept(void)
+static long job_haze(FarJob *j, long r)
+{
+    if (r >= 0 && r < 512) {
+        if (j->haze_r[r] < 0)
+            j->haze_r[r] = far_haze(r * 1414 / 1000, j->key.bv);
+        return j->haze_r[r];
+    }
+    return far_haze(r * 1414 / 1000, j->key.bv);
+}
+
+/* the background thread: job j's mesh, from its key alone (and the map, the planet's textures,
+ * which stay as they are while it is made; a blast changing a square shows at the next one) */
+static unsigned far_build(FarJob *jb)
 {
     static const long cor[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
     PortGlFarVert *o;
     size_t n = 0, most = 0;
     long k;
-    {
-        typeof(fk.key) key;             /* (cleared whole: compared with its padding) */
-        memset(&key, 0, sizeof key);
-        key.cx = fs.cx;
-        key.cy = fs.cy;
-        key.band0 = ff_cam.band0;
-        key.band_end = ff_cam.band_end;
-        for (k = ff_cam.band0; k < ff_cam.band_end && k < 6; k++) {
-            key.band[k][0] = ff_cam.band[k].a;
-            key.band[k][1] = ff_cam.band[k].b;
-            key.band[k][2] = ff_cam.band[k].step;
-        }
-        key.bv = fs.bv;
-        key.storm = fs.storm;
-        key.ntex = planet_tex_count;
-        key.tex0 = planet_tex[0];
-        key.haze = port_s3d_haze_ltab;
-        key.ltab = grd_screen->ltab;
-        key.map = GMAP;
-        if (fk.gen && !memcmp(&key, &fk.key, sizeof key) && ++fk.age < 120)
-            return 1;
-        fk.key = key;
-    }
-    fk.gen = 0;
-    fk.age = 0;
-    fk.nblast = 0;
-    memset(fk.tused, 0, sizeof fk.tused);
-    memset(fk.lused, 0, sizeof fk.lused);
-    for (k = ff_cam.band0; k < ff_cam.band_end && k < 6; k++) {    /* (the squares at most) */
-        long s = ff_cam.band[k].step < 1 ? 1 : ff_cam.band[k].step, w = 2 * ff_cam.band[k].b / s + 3;
+    for (k = jb->key.band0; k < jb->key.band_end && k < 6; k++) {    /* (the squares at most) */
+        long s = jb->key.band[k][2] < 1 ? 1 : jb->key.band[k][2], w = 2 * jb->key.band[k][1] / s + 3;
         most += (size_t)w * w * (6 + 4 * 6);   /* (its two triangles, its skirts') */
     }
-    if (!most || !(o = port_gl_far_mesh(most)))
+    if (!most || !(o = port_gl_far_mesh(most, jb->keep, 8)))
         return 0;
-    for (k = ff_cam.band0; k < ff_cam.band_end && k < 6; k++) {
-        long a = ff_cam.band[k].a, b = ff_cam.band[k].b, s = ff_cam.band[k].step, gx, gy, x0, y0;
+    for (k = jb->key.band0; k < jb->key.band_end && k < 6; k++) {
+        long a = jb->key.band[k][0], b = jb->key.band[k][1], s = jb->key.band[k][2], gx, gy, x0, y0;
         if (s < 1)
             s = 1;
         if (b <= a)
             continue;
-        x0 = (fs.cx - b) & ~(s - 1);
-        y0 = (fs.cy - b) & ~(s - 1);
-        for (gy = y0; gy <= fs.cy + b; gy += s)
-            for (gx = x0; gx <= fs.cx + b; gx += s) {
-                long dx = gx + s / 2 - fs.cx, dy = gy + s / 2 - fs.cy, t, lv, j;
+        x0 = (jb->key.cx - b) & ~(s - 1);
+        y0 = (jb->key.cy - b) & ~(s - 1);
+        for (gy = y0; gy <= jb->key.cy + b; gy += s)
+            for (gx = x0; gx <= jb->key.cx + b; gx += s) {
+                long dx = gx + s / 2 - jb->key.cx, dy = gy + s / 2 - jb->key.cy, t, lv, j;
                 long r = (dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy) ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
                 static const int fan[6] = { 0, 1, 2, 0, 2, 3 };
                 uchar *cell;
@@ -218,28 +216,28 @@ static int far_kept(void)
                     continue;           /* the game's water */
                 t = *cell & 0x7F;
                 if (s == 1 && (t & 0x40)) { /* a blast's texture: each picture (far_square) */
-                    if (fk.nblast < FAR_BLASTS) {
-                        fk.blast[fk.nblast][0] = gx;
-                        fk.blast[fk.nblast++][1] = gy;
+                    if (jb->out.nblast < FAR_BLASTS) {
+                        jb->out.blast[jb->out.nblast][0] = gx;
+                        jb->out.blast[jb->out.nblast++][1] = gy;
                     }
                     continue;
                 }
                 t &= 0x3F;
                 if (t >= planet_tex_count || !planet_tex[t])
                     continue;
-                lv = far_ring_haze(r);
-                fk.tused[t] = 1;
-                fk.lused[lv] = 1;
+                lv = job_haze(jb, r);
+                jb->out.tused[t] = 1;
+                jb->out.lused[lv] = 1;
                 {
                     PortGlFarVert cv[4];        /* its corners */
                     for (j = 0; j < 4; j++) {
                         long col = gx + cor[j][0] * s, row = gy + cor[j][1] * s;
                         const uchar *c = far_cell(col, row);
                         PortGlFarVert *p = &cv[j];
-                        p->a[0] = (float)(col - fs.cx);
-                        p->a[1] = (float)(row - fs.cy);
+                        p->a[0] = (float)(col - jb->key.cx);
+                        p->a[1] = (float)(row - jb->key.cy);
                         p->a[2] = (float)((short)*(ushort *)(c + 1) >> 4);
-                        p->a[3] = fs.storm ? 15.5f : (float)(15 - ((*(ushort *)c >> 6) & 0xE)) + 0.5f;
+                        p->a[3] = jb->key.storm ? 15.5f : (float)(15 - ((*(ushort *)c >> 6) & 0xE)) + 0.5f;
                         p->b[0] = (float)(cor[j][0] * 64 * s);
                         p->b[1] = (float)(cor[j][1] * 64 * s);
                         p->b[2] = (float)t;
@@ -285,8 +283,126 @@ static int far_kept(void)
                 }
             }
     }
-    fk.gen = port_gl_far_publish(n);
-    return fk.gen != 0;
+    return port_gl_far_publish(n);
+}
+
+static void far_job(void *arg)
+{
+    FarJob *j = arg;
+    j->out.nblast = 0;
+    memset(j->out.tused, 0, sizeof j->out.tused);
+    memset(j->out.lused, 0, sizeof j->out.lused);
+    static int on = -1;                 /* (FREEFALL_FRAME_TIMES: each one's time) */
+    uint64_t port_now_us(void), t0;
+    if (on < 0)
+        on = getenv("FREEFALL_FRAME_TIMES") != NULL;
+    t0 = on ? port_now_us() : 0;
+    j->out.gen = far_build(j);
+    if (on) {
+        int snprintf(char *, size_t, const char *, ...);
+        char b[200];
+        int n = 0;
+        long k;
+        for (k = j->key.band0; k < j->key.band_end && k < 6 && n < 180; k++)
+            n += snprintf(b + n, sizeof b - n, " %ld-%ld/%ld", j->key.band[k][0], j->key.band[k][1], j->key.band[k][2]);
+        b[n] = 0;
+        port_log("far mesh made again (view %d, square %ld,%ld, bands%s): %.1f ms, on the background thread\n",
+                 (int)(j - fjs), j->key.cx, j->key.cy, b, (port_now_us() - t0) / 1000.0);
+    }
+    port_background_lock();
+    j->state = 2;
+    port_background_unlock();
+}
+
+/* the view's mesh to draw (1) or none (0: the squares one by one this picture).  Made again on
+ * the background thread when the viewer moves to another square or what the mesh is made of
+ * changes, and every 120 pictures; until the new one is made, the last one is drawn where it is
+ * when only the viewer's square changed (by up to 3 squares: its rings' inner edge that much off
+ * for a picture or two, 48 squares and more away), else none.  Made on the game's thread, the
+ * target camera's (its bands twice as far as the main view's) took 50 to 130 ms each time the
+ * target walked into another square, the frame that long */
+static int far_kept(void)
+{
+    int v = port_gl_cur_view() & 3, i;
+    FarKept *K = &fks[v];
+    FarJob *J = &fjs[v];
+    FarKey key;
+    long k;
+    memset(&key, 0, sizeof key);        /* (cleared whole: compared with its padding) */
+    key.cx = fs.cx;
+    key.cy = fs.cy;
+    key.band0 = ff_cam.band0;
+    key.band_end = ff_cam.band_end;
+    for (k = ff_cam.band0; k < ff_cam.band_end && k < 6; k++) {
+        key.band[k][0] = ff_cam.band[k].a;
+        key.band[k][1] = ff_cam.band[k].b;
+        key.band[k][2] = ff_cam.band[k].step;
+    }
+    key.bv = fs.bv;
+    key.storm = fs.storm;
+    key.ntex = planet_tex_count;
+    key.tex0 = planet_tex[0];
+    key.haze = port_s3d_haze_ltab;
+    key.ltab = grd_screen->ltab;
+    key.map = GMAP;
+    if (J->state == 2) {                /* a new one made: this view's now */
+        port_background_lock();
+        if (J->out.gen) {
+            K->key = J->key;
+            K->gen = J->out.gen;
+            K->age = 0;
+            memcpy(K->tused, J->out.tused, sizeof K->tused);
+            memcpy(K->lused, J->out.lused, sizeof K->lused);
+            K->nblast = J->out.nblast;
+            memcpy(K->blast, J->out.blast, sizeof K->blast[0] * (size_t)J->out.nblast);
+        }
+        J->state = 0;
+        port_background_unlock();
+    }
+    {
+        int same = K->gen && !memcmp(&key, &K->key, sizeof key);
+        if (same && ++K->age < 120)
+            return 1;
+        if (J->state == 0) {            /* (one at a time a view: the next when it is taken up) */
+            J->key = key;
+            for (i = 0; i < 512; i++)
+                J->haze_r[i] = -1;
+            port_background_lock();     /* (the views' meshes, and those made and not yet taken up) */
+            for (i = 0; i < 4; i++) {
+                J->keep[i] = fks[i].gen;
+                J->keep[4 + i] = fjs[i].state == 2 ? fjs[i].out.gen : 0;
+            }
+            J->state = 1;
+            port_background_unlock();
+            if (!port_background(far_job, J))
+                J->state = 0;
+        }
+        if (same) {                     /* (its 120 pictures: drawn on until the new one is made) */
+            K->age = 0;
+            return 1;
+        }
+    }
+    /* the viewer in another square: the last mesh where it is, near enough */
+    if (K->gen) {
+        FarKey a = K->key, b = key;
+        long dx = key.cx - K->key.cx, dy = key.cy - K->key.cy;
+        a.cx = b.cx = a.cy = b.cy = 0;
+        if (!memcmp(&a, &b, sizeof a) && dx >= -3 && dx <= 3 && dy >= -3 && dy <= 3)
+            return 1;
+        {   /* (FREEFALL_FRAME_TIMES: what differs) */
+            static int on = -1, told;
+            if (on < 0)
+                on = getenv("FREEFALL_FRAME_TIMES") != NULL;
+            if (on && told < 20) {
+                told++;
+                port_log("far mesh: none to draw (view %d): squares %ld,%ld, bands %ld %ld/%ld %ld, bv %ld/%ld, "
+                         "storm %ld/%ld, ntex %ld/%ld, tex0 %d, haze %d, ltab %d, map %d\n", v, dx, dy, a.band0, b.band0,
+                         a.band_end, b.band_end, a.bv, b.bv, a.storm, b.storm, a.ntex, b.ntex, a.tex0 != b.tex0,
+                         a.haze != b.haze, a.ltab != b.ltab, a.map != b.map);
+            }
+        }
+    }
+    return 0;
 }
 
 /* The sun for the shadows (gpuland.c): the map's sun (ffpipe.c ffpipe_29E5FC: its heading and
@@ -351,7 +467,11 @@ static float land_at(float x, float y, float (*hc)[0x201])
     return h00 + fx * (h01 - h00) + fy * (h10 - h00);
 }
 
-static void sun_lightmap(const float L[3])
+/* sun: the map's sun (its heading and elevation, whole numbers that stay as they are in a mission),
+ * NULL: L alone (FREEFALL_SUN_AT turns it with the view).  Keyed by the sun's own numbers, not by L:
+ * L is worked out from the view's matrix and moved in its last places as the view turned or bobbed,
+ * so the map (265 ms on the game's thread) was made again and again while looking around and walking */
+static void sun_lightmap(const float L[3], const uchar *sun)
 {
     static float lamc[0x201][0x201];    /* each corner's n . sun */
     static float hc[0x201][0x201];      /* ... its height (squares) */
@@ -364,8 +484,11 @@ static void sun_lightmap(const float L[3])
     long x, y, nshade = 0;
     int k;
     clock_t t0 = clock();
-    for (k = 0; k < 3; k++)
-        key = key * 31 + (unsigned long)(long)(L[k] * 4096);
+    if (sun)
+        key = (key * 31 + *(const ushort *)sun) * 31 + *(const ushort *)(sun + 2) + 1;
+    else
+        for (k = 0; k < 3; k++)
+            key = key * 31 + (unsigned long)(long)(L[k] * 4096);
     if (key == slm_key && slm_gen)
         return;
     slm_key = key;
@@ -636,7 +759,7 @@ static void sun_view(const float *M)
     port_gl_sun_h[1] = h[1];
     if (!fs.storm && port_gl_sunlight_on()) {   /* (in a storm the game's land is lit flat) */
         float L[3] = { h[1] * cosf(e), sinf(e), h[0] * cosf(e) };    /* east, up, south */
-        sun_lightmap(L);
+        sun_lightmap(L, getenv("FREEFALL_SUN_AT") ? NULL : sun);
         port_gl_sunlight(slm, SLM_DIM, slm_c0, slm_c1, slm_gen);
         slm_live = 1;
     }
@@ -725,15 +848,18 @@ void port_gl_far(void)
     }
     port_sfx_emit(M, mz, vx, vy, gpu_fog, fog_s, fog_e, fog_c);  /* "Special FX" (specialfx.c) */
     if (!grd_canvas->gc.fill_type && (game_35CADA == 0 || game_35CADA == 1)) {
-        /* the weather (weather.c: rain 0, snow 1; not in the infrared, as the game's drops): its
-         * drop colour, how many drops the views have against the usual, its drift across the
-         * view against its fall */
+        /* the weather (not in the infrared, as the game's drops): the game's kind 0 is the SNOW
+         * (3 x 3 flakes falling slowly, drifting, no sound: Icepick, Ivy) and 1 the RAIN (single
+         * pixels falling fast and straight, the rain's sound: Sherwood), the GPU's kinds the other
+         * way round (0 rain, 1 snow); its drop colour, how many drops the views have against the
+         * usual, its drift across the view against its fall */
         const WxType *t = &wx_types[game_35CADA];
+        int kind = game_35CADA == 1 ? 0 : 1;
         long most = 0, fy = t->dy0 + t->dy1;
         for (i = 0; i < 4; i++)
             if (wx_views[i].drops && wx_views[i].drops != (WxDrop *)-1 && wx_views[i].count > most)
                 most = wx_views[i].count;
-        port_gl_weather(game_35CADA, t->color, most > 0 ? (most < 60 ? 0.5f : most > 400 ? 2.0f : most / 200.0f) : 1.0f,
+        port_gl_weather(kind, t->color, most > 0 ? (most < 60 ? 0.5f : most > 400 ? 2.0f : most / 200.0f) : 1.0f,
                         fy ? (float)(t->dx0 + t->dx1) / fy : 0.0f, tn_ticks / 250.0f, vx, vy);
     }
     if (ff_cam.g_5c != 1 && ff_cam.g_5c != 2)  /* (the ground textured only, as the near ground) */

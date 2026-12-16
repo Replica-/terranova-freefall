@@ -674,15 +674,15 @@ void port_screen_preset(int p)
     int v = p == 1, f = p == 2;
     port_sharp3d = f ? 4 : v ? 2 : 0;   /* Vanilla+: 2x, 4:3 (owner) */
     port_widescreen = f;
-    scale_mode = f ? SC_SHARP : SC_FIT;
+    scale_mode = SC_FIT;                /* (Replica as well: the owner's settings, 2026-11-29) */
     fxaa = f;
     port_terrain = p > 0 ? 2 : 0;
     port_far_smooth = f;
     port_obj_dist = f ? 2 : v;
     port_enemy_dist = f;
     port_fog = p > 0;
-    port_truecol = f;                  /* On; the sun glow stays experimental */
-    port_water_full = p > 0;           /* Medium; High stays experimental */
+    port_truecol = f ? 2 : 0;           /* Replica: On with the sun glow (owner) */
+    port_water_full = f ? 2 : p > 0;    /* Vanilla+ Medium, Replica High (owner) */
     port_water_ripples = p > 0;
     port_water_fx = p > 0;
     port_map_smooth = 0;                /* Off in every preset (owner) */
@@ -690,6 +690,14 @@ void port_screen_preset(int p)
     port_burn = f;
     port_helmet_motion = f;             /* On (owner) */
     port_ir_style = p > 0;
+    if (f) {                            /* Replica: the graphics card's ground and all it does
+                                         * (the other presets leave them as they are) */
+        port_gl = 1;
+        port_sfx_on = 1;
+        port_shadows = 1;
+        port_ground_variety = 1;
+        port_daylight = 1;
+    }
     if (p > 0 && !port_smooth_videos)
         vsmooth_start(0, -1);           /* loads in the background; the next movie is smoothed */
     port_smooth_videos = p > 0;
@@ -702,9 +710,11 @@ void port_screen_preset(int p)
 int port_screen_is_preset(int p)
 {
     int v = p == 1, f = p == 2, on = p > 0;
-    return port_sharp3d == (f ? 4 : v ? 2 : 0) && !port_widescreen == !f && scale_mode == (f ? SC_SHARP : SC_FIT) &&
+    if (f && !(port_gl && port_sfx_on && port_shadows && port_ground_variety && port_daylight))
+        return 0;
+    return port_sharp3d == (f ? 4 : v ? 2 : 0) && !port_widescreen == !f && scale_mode == SC_FIT &&
            !fxaa == !f && port_terrain == (on ? 2 : 0) && !port_far_smooth == !f && port_obj_dist == (f ? 2 : v) &&
-           !port_enemy_dist == !f && !port_fog == !on && port_truecol == f && port_water_full == on &&
+           !port_enemy_dist == !f && !port_fog == !on && port_truecol == (f ? 2 : 0) && port_water_full == (f ? 2 : on) &&
            !port_water_ripples == !on && !port_water_fx == !on && !port_map_smooth && !port_tree_size == !f &&
            !port_burn == !f && port_helmet_motion == f && !port_ir_style == !on && !port_smooth_videos == !on && !movie_fill;
 }

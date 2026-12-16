@@ -373,6 +373,13 @@ void FFLoadMission(long n, long arg)
     struct { char name[0x20]; long ver; } l;   /* name: never written (quirk) */
     int f;
 
+#ifndef TN_WATCOM_ABI
+    {
+        void port_loading_begin(void);
+        port_loading_begin();           /* the loading screen (platform.c) */
+    }
+#endif
+
     if (game_35CD9C) {
         f = ResOpenResFile("rescustm.res", 0, 0);
         ResLock(0x974);
@@ -513,6 +520,12 @@ void MissionSetup(void)
     }
     music_2469E4(music, 0);
     game_in_mission = 1;
+#ifndef TN_WATCOM_ABI
+    {
+        void port_loading_set_up(void);
+        port_loading_set_up();          /* the loading screen: until the first frames are drawn */
+    }
+#endif
 }
 
 void main_2451D0(void)
@@ -543,6 +556,12 @@ void main_2451D0(void)
     script_choice_cb = (ScriptFunc)WATCOM_FN(ScriptChoiceCallback);
     game_big_free = 1;
     game_slow = 1;
+#ifndef TN_WATCOM_ABI
+    {
+        void port_autosave(const char *why);
+        port_autosave("MISSION");       /* the mission over, its results in the campaign (autosave.c) */
+    }
+#endif
 }
 
 void main_245280(void)
@@ -633,6 +652,12 @@ void main_24546C(void)
     port_new_campaign = 0;
 #endif
     equip_278D18();
+#ifndef TN_WATCOM_ABI
+    {
+        void port_autosave_campaign(int how);
+        port_autosave_campaign(1);      /* a new campaign: autosaves from now on (autosave.c) */
+    }
+#endif
 }
 
 void main_245478(long v)

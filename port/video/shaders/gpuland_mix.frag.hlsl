@@ -231,6 +231,18 @@ int2 traced(int2 p, out bool bad)
     return int2(floor(float2(sx, sy) / sw / 4.0));
 }
 
+/* an object's reflection marked at canvas pixel q (gpuland.h PORT_GL_WOBJ): its colour, a 1; else a 0 */
+float4 obj_mark(int2 q)
+{
+    if (q.y < (int)rfl.z || q.y >= (int)rfl.w || q.x < 0 || q.x >= (int)rfl.x)
+        return float4(0, 0, 0, 0);
+    uint4 b = (uint4)round(refl.Load(int3(q, 0)) * 255.0);
+    uint m = b.r | b.g << 8 | b.b << 16 | b.a << 24;
+    if (!(m & 0x80000000u) || (m & 0xFFu) != 2u)
+        return float4(0, 0, 0, 0);
+    return float4(grade1((float)((m >> 23) & 0xFFu)), grade1((float)((m >> 15) & 0xFFu)), grade1((float)(((m >> 8) & 0x7Fu) * 2u)), 1.0);
+}
+
 /* the water at canvas pixel p (tint: the game's colour there, when it has no ray); land: the pixel
  * src it mirrors (the canvas's; x < 0 none); the card's texel of the canvas's (as map: uv) */
 float3 water(float2 p, float3 tint, float2 src, float2 cuv, float4 mp)
@@ -265,6 +277,13 @@ float3 water(float2 p, float3 tint, float2 src, float2 cuv, float4 mp)
     }
     float3 n = normalize(float3(-sl.x, 1.0, -sl.y));
     float3 refl = sky_at(reflect(d, n), 1.0 / wat[3].z);
+    /* an object's reflection (the game's mirrored drawing of it: its colour marked), read where
+     * the waves turn the ray sideways, as the land's below: its edge moves with the water */
+    float4 om = obj_mark(int2(floor(p + float2(2.0 * dot(sl, normalize(float2(wat[1].y, wat[1].x))) * wat[3].z, 0))));
+    if (om.a > 0.5) {
+        refl = om.rgb;
+        src = float2(-1, -1);
+    }
     if (src.x >= 0) {                   /* the land, moved as the waves turn the ray sideways */
         float3 side = normalize(float3(wat[1].y, 0, wat[1].x));
         float2 s = src + float2(2.0 * dot(float2(sl.x, sl.y), side.xz) * wat[3].z, 0);
@@ -363,6 +382,9 @@ float3 clouds(int x, int y, float3 fall)
     return col;
 }
 
+#define SKY_UNDER 0.035
+#define SKY_UNDER_TINT float3(0.60, 0.68, 0.78)
+
 struct PSInput {
     VK(location(0)) float4 v_color : TEXCOORD0;
     VK(location(1)) float2 v_uv : TEXCOORD1;
@@ -409,6 +431,14 @@ float4 shade(float2 v_uv, float4 v_color)
             l = dot(col, float3(77.0, 150.0, 29.0) / 256.0);
             c.rgb = saturate(l + (col - l) * lut[64].x);
         }
+        /* below the horizon (seen from high up, past the land's far edge: the sky's haze went
+         * on down as a flat pale band to the land): the far land under the haze, darker and
+         * bluer the lower, over SKY_UNDER radians (glow[3].z: the row's angles are known) */
+        if (glow[3].z > 0.5) {
+            float under = atan((p.y + 0.5 - glow[0].z) * 65536.0 / glow[1].x) - glow[1].w;
+            if (under > 0.0)
+                c.rgb = lerp(c.rgb, c.rgb * SKY_UNDER_TINT, smoothstep(0.0, SKY_UNDER, under));
+        }
         float4 w = weather.Sample(weather_sampler, uv);
         c.rgb = c.rgb * (1.0 - w.a) + w.rgb;
         c.a = map.w;
@@ -423,9 +453,10 @@ float4 shade(float2 v_uv, float4 v_color)
                 uint4 b = (uint4)round(refl.Load(int3(p, 0)) * 255.0);
                 uint m = b.r | b.g << 8 | b.b << 16 | b.a << 24;
                 if (m & 0x80000000u) {
+                    bool isobj = (m & 0xFFu) == 2u;     /* an object's reflection (water: its colour) */
                     float2 src = (m & 1u) ? float2((m >> 19) & 0xFFFu, (m >> 8) & 0x7FFu) : float2(-1, -1);
                     bool bad = false;
-                    if (wat[14].x > 0.5) {      /* High: the traced land, as water_rows takes it */
+                    if (wat[14].x > 0.5 && !isobj) {      /* High: the traced land, as water_rows takes it */
                         static const int bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
                         int2 t = traced(p, bad);
                         int fade = (int)wat[14].w, by = bayer[(p.y & 3) * 4 + ((p.x + 1) & 3)];

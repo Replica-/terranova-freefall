@@ -330,5 +330,11 @@ done:
     }
     mouse_flush();
     kb_flush();
+#ifndef TN_WATCOM_ABI
+    if (!quit) {
+        void port_autosave(const char *why);
+        port_autosave("CUTSCENE");      /* after a movie between missions (autosave.c) */
+    }
+#endif
     return (stopped || btn) ? 1 : 0;
 }

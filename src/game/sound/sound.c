@@ -728,6 +728,16 @@ long SndPlay(ushort id, long type, long pri, long loops, long a1, long a2, long 
     else
         digi_2EBDA0(h, SND_PARM_VOL, (uchar)((c->vol * base) >> 7));
     digi_2EBDA0(h, SND_PARM_PAN, c->pan);
+#ifndef TN_WATCOM_ABI
+    {
+        /* Freefall: the voices in a mission (the squad's radio, commands, acknowledgements) 20%
+         * louder, past the game's full volume too (the mixer's gain, port/audio/miles.c) */
+        extern uchar game_in_mission;
+        void port_digi_gain(long h, int gain);
+        if (type == SND_T_SPEECH && game_in_mission)
+            port_digi_gain(h, 154);
+    }
+#endif
     c->rate = snd_get_parm(h, SND_PARM_RATE);
     if (type == SND_T_SPEECH)
         snd_speech_duck(TRUE);

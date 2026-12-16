@@ -162,7 +162,7 @@ The most useful command-line options (the full list is in the player guide):
 |---|---|
 | `--game DIR` | The folder with `__FF.EXE` and `DATA` |
 | `--cd DIR` | The contents of the game CD, or the CD image, if Freefall does not find them by itself |
-| `--preset classic\|vanilla+\|freefall` | Start with that preset |
+| `--preset classic\|vanilla+\|replica` | Start with that preset (`freefall`, its name before, still works) |
 | `--mission N` | A new campaign starts at mission N |
 | `--play N` | Straight into mission N (testing): no movies, menus, briefing or outfitting, the default equipment; the game quits when the mission ends |
 | `--play test` | Straight into a test battle: the Random Scenario Builder's mission with every unit slot full (30 enemy units), on map 3 (trees, buildings, roads); `--play test,N` picks map N (0 to 14; 0 is an arena where a firefight starts within seconds) |
@@ -187,7 +187,7 @@ There are two controls styles, chosen on the options screen (Gameplay, **Control
 
 **Classic** is the original game's keyboard and mouse: the mouse moves the aiming reticle over the view, and the keys turn the body and the head. The game's manual and its own help screen describe it.
 
-**Advanced** (in the Vanilla+ and Freefall presets) is mouse look. The aiming reticle stays at the centre of the view, and the mouse moves your head without changing where you walk. Left and right click fire and target at the reticle, as in the original.
+**Advanced** (in the Vanilla+ and Replica presets) is mouse look. The aiming reticle stays at the centre of the view, and the mouse moves your head without changing where you walk. Left and right click fire and target at the reticle, as in the original.
 
 | Key | What it does |
 |---|---|

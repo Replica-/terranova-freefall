@@ -312,7 +312,26 @@ void weather_2AFD4C(long kind, long scale)
     WxView *W;
     uchar k = (uchar)kind;
 
+#ifndef TN_WATCOM_ABI
+    {
+        /* testing: FREEFALL_WEATHER=rain / snow (with --play: its scale 80) */
+        extern long port_play_mission;
+        int strcmp(const char *, const char *);
+        const char *fw = getenv("FREEFALL_WEATHER");
+        if (fw && port_play_mission && (!strcmp(fw, "rain") || !strcmp(fw, "snow"))) {
+            k = fw[0] == 'r' ? 1 : 0;
+            scale = 80;
+        }
+    }
+#endif
     game_35CADA = k;
+#ifndef TN_WATCOM_ABI
+    {
+        void port_log(const char *fmt, ...);
+        /* (kind 0: snow, flakes falling slowly; 1: rain, with its sound) */
+        port_log("Weather: %s (scale %ld)\n", k == 0 ? "snow" : k == 1 ? "rain" : k == 0xFF ? "none" : "?", scale);
+    }
+#endif
     if (wx_snd_chan >= 0)
         snd_chan_stop(wx_snd_chan);
     if (k != 0xFF && wx_types[(signed char)game_35CADA].bits_a) {

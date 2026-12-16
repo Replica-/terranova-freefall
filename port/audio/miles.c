@@ -38,6 +38,8 @@ typedef struct {
     long rate, vol, pan, loop_count, loops_done;
     void *eos;
     long user[8];
+    int gain;                           /* Freefall: past the full volume, of 128 (0: 128); the
+                                         * mission's voices 20% louder (port_digi_gain) */
 } Sample;
 
 /* driver records: the game reads the DIG driver's +0x3C (2: stereo) */
@@ -242,6 +244,10 @@ static void mix_sample(Sample *s, int32_t *mix, int frames)
         v++;
     gl = pan_table[127 - (s->pan & 127)] * v;     /* of 128 * 128 */
     gr = pan_table[s->pan & 127] * v;
+    if (s->gain > 0) {                  /* (Freefall: louder than the game's full volume) */
+        gl = gl * s->gain >> 7;
+        gr = gr * s->gain >> 7;
+    }
     for (i = 0; i < frames; i++) {
         int l0, r0, l1, r1, l, r;
         if (s->status != SMP_PLAYING)
@@ -736,7 +742,20 @@ void AIL_init_sample(void *S)
         s->rate = 11025;
         s->pan = DIG_HW_FORMAT >= F_STEREO8 ? 64 : 0;
         s->eos = NULL;
+        s->gain = 0;
     }
+    UNLOCK;
+}
+
+/* Freefall: the sample of the game's sound handle h (its user data 0, tndigi.c) played gain / 128
+ * of its volume, past the full one too (0: as it is); set at each sound's start (sound.c SndPlay) */
+void port_digi_gain(long h, int gain)
+{
+    int i;
+    LOCK;
+    for (i = 0; i < (int)(sizeof samples / sizeof samples[0]); i++)
+        if (samples[i].used && samples[i].user[0] == h)
+            samples[i].gain = gain;
     UNLOCK;
 }
 

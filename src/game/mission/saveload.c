@@ -311,6 +311,10 @@ void saveload_2C38A8(long a, long rewrite)
     save_loading = 0;
 #ifndef TN_WATCOM_ABI
     port_ms_progress(camp_pos);         /* the Mission Selector's missions reached */
+    {
+        void port_autosave_campaign(int how);
+        port_autosave_campaign(2);      /* a campaign loaded, this state already saved (autosave.c) */
+    }
 #endif
 }
 
@@ -820,3 +824,67 @@ void saveload_2C4EA4(long result)
 {
     dialog_close(result);
 }
+
+#ifndef TN_WATCOM_ABI
+/* Freefall: the autosave (port/core/autosave.c), game thread, between missions.
+ * port_save_slot_desc: slot's saved game, its description into desc: 1 a saved game, 0 the slot
+ * empty, -1 a file that is not a saved game (left alone) */
+int port_save_slot_desc(long slot, char *desc, long n)
+{
+    char path[0x48];
+    int f;
+
+    desc[0] = 0;
+    if (tn_replay_playing || !saveload_2C3ADC(slot))
+        return 0;
+    lg_sprintf(path, SAVE_FMT, save_dir, slot);
+    if (save_file_bad(path))
+        return -1;
+    f = ResOpenResFile(path, 0, 0);
+    if (f < 0)
+        return -1;
+    if (saveload_2C3548(desc, n))
+        desc[0] = 0;
+    ResCloseFile(f);
+    return 1;
+}
+
+/* ... the game saved in slot as the Save dialog saves it, with this description (the dialog's
+ * slot and name kept); 1 done */
+int port_save_write(long slot, const char *desc)
+{
+    long old_slot = save_slot, r;
+    char old_name[sizeof save_name];
+
+    if (tn_replay_playing || tn_replay_recording)
+        return 0;
+    memcpy(old_name, save_name, sizeof save_name);
+    save_slot = slot;
+    g1c_strcpy(save_name, (char *)desc);
+    r = saveload_2C35BC();
+    save_slot = old_slot;
+    memcpy(save_name, old_name, sizeof save_name);
+    return r != 0;
+}
+
+/* ... what a saved game holds, as one number (the same state: no new autosave) */
+unsigned long port_save_state_hash(void)
+{
+    unsigned long h = 2166136261u;
+    long i;
+#define HASH_BYTES(p, n) do { const uchar *b_ = (const uchar *)(p); long k_; \
+        for (k_ = 0; k_ < (long)(n); k_++) h = (h ^ b_[k_]) * 16777619u; } while (0)
+    for (i = 0; i < 6; i++)
+        if (save_vars[i])
+            HASH_BYTES(save_vars[i], 4);
+    if (script_globals && script_header)
+        HASH_BYTES(script_globals, SCRIPT_GLOBAL_SIZE);
+    HASH_BYTES(camp_missions, 0x3F);
+    HASH_BYTES(camp_flags, 0x30);
+    HASH_BYTES(camp_soldiers, 0x1B04);
+    HASH_BYTES(&mstat_43E5B8, 0x2370);
+    HASH_BYTES(&camp_pos, sizeof camp_pos);
+#undef HASH_BYTES
+    return h;
+}
+#endif

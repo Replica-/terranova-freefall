@@ -149,9 +149,15 @@ static float now_s(void)
     return tn_ticks / 1000.0f;
 }
 
+/* (the main view only: a side screen, a target's camera, is kept simple, the game's own explosions'
+ * pictures as the original's; gpuland.c weather_pass) */
 int port_sfx_active(void)
 {
-    return port_sfx_on && port_s3d_on && port_gl_capturing && port_gl_sfx_ready() && !grd_canvas->gc.fill_type;
+    static int side = -1;               /* testing: FREEFALL_GL_SIDE_WX=1, in the side screens too (gpuland.c) */
+    if (side < 0)
+        side = getenv("FREEFALL_GL_SIDE_WX") != NULL;
+    return port_sfx_on && port_s3d_on && port_gl_capturing && (side || !port_gl_cur_view()) && port_gl_sfx_ready() &&
+           !grd_canvas->gc.fill_type;
 }
 
 /* ------------------------------------------------------------------ randomness and the view */
@@ -236,6 +242,21 @@ static void quad(const float v[3], float s, float rot, int kind, float seed, flo
     f = z / v[2];
     if (!kinds_shown(kind))
         return;
+    {
+        /* at the eye: a puff that fills the view (its half-width against its depth past 1.2,
+         * about the view's own) fades out, gone at 3 views across.  A fight's smoke and sprays at
+         * the lens made hundreds of quads each many times the picture, the noise worked out for
+         * every pixel of each: GPU hangs (DXGI_ERROR_DEVICE_HUNG) at the missions' ends, and
+         * the frame rate down while walking through a fire's smoke */
+        float t = s * f / z;
+        if (t >= 3.0f)
+            return;
+        if (t > 1.2f) {
+            float a = (3.0f - t) / 1.8f;
+            for (k = 0; k < 4; k++)
+                c[k] *= a;
+        }
+    }
     o = port_gl_sfx_alloc(6);
     if (!o)
         return;

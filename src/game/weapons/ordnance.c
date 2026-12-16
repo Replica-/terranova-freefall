@@ -270,6 +270,23 @@ uchar ordnance_290B70(void)
     strike_warned = 0;
     strike_active = 0;
     strike_called = 1;
+#ifndef TN_WATCOM_ABI
+    {
+        /* Freefall: the drop ship called for the pickup: the map's nav point (the cross on the
+         * map, the nav marker on the radar and compass) put on the pickup point, where the squad's
+         * "go to the pickup point" order sends them (cmdpanel.c, command 0xE); the player's own
+         * click moves it as ever.  Not in the frame comparisons (lockstep) */
+        extern int port_lockstep;
+        extern long ffpipe_38FFF0, ffpipe_38FFF4;
+        void port_log(const char *fmt, ...);
+        if (!port_lockstep && (game_4414C8 || game_4414CC)) {
+            ffpipe_38FFF0 = game_4414C8;
+            ffpipe_38FFF4 = game_4414CC;
+            port_log("Nav point: the pickup point (%ld, %ld), the drop ship called\n", (long)(game_4414C8 >> 16),
+                     (long)(game_4414CC >> 16));
+        }
+    }
+#endif
     z = aircraft_284A6C(fp.obj, fp.x, fp.y);
     fp.z = z + 0x50000;
     strike_x = fp.x;

@@ -97,6 +97,8 @@ cbuffer Look : register(b0, space3) {
 static float2 g_px;     /* the pixel drawn, on the canvas (for the glow) */
 static float g_water = 0;               /* the water's share of the pixel (watered): the land's effects
                                          * (Daylight, the rain, the glint) leave the water alone */
+static float g_lam = 1, g_occ = 1;
+     /* the sun's angle here (0..1), the sky seen (the bake's) */
 static float g_sun = 1; /* the sun seen here (the hills' shadows, baked): the objects' shadows only where it is */
 
 float hash2(int2 i)
@@ -166,12 +168,35 @@ float sun_lit(float3 v)
     return 1.0 - shp.y * (1.0 - lit) * edge;
 }
 
+#define LAND_SHADE 1.35
+#define LAND_SHADE_MAX 0.68
+#define LAND_AWAY 0.25
+#define LAND_SHADE_CAP 0.60
+#define LAND_DARK_LO 0.10
+#define LAND_DARK_HI 0.32
+
 float3 lit_by_fx(float3 c, float3 view)
 {
     float3 l = 0;
     /* the hills' shade (baked) as the objects' and trees' (the sun's map, only where the sun is
      * seen): the same share of the colour taken (shp.y) */
-    c *= (1.0 - (shp.x > 0.5 ? shp.y : 0.0) * (1.0 - g_sun)) * lerp(1.0, sun_lit(view), g_sun);
+    /* the land's own shading told apart more: the hills' shade deeper than the objects' share
+     * (LAND_SHADE of it, at most LAND_SHADE_MAX of the colour taken), and the slopes turned from
+     * the sun darker than the game's light rows make them (LAND_AWAY of the colour where the sun
+     * only grazes them, none on the flat); not the water.  Only where the land is light enough
+     * to take it (from LAND_DARK_LO of the light up, whole from LAND_DARK_HI): what was dark
+     * already stays as dark as it was, no darker */
+    float sk = shp.x > 0.5 ? shp.y : 0.0, away = 0.0;
+    if (slp.x > 0.5 && sunm.w > 0.0) {
+        float flat_lam = max(normalize(sunm.xyz).y, 0.05);     /* the flat land's angle to the sun */
+        away = saturate((flat_lam - g_lam) / max(flat_lam, 0.35)) * (1.0 - g_water);   /* (a low sun: not all at once) */
+    }
+    float keep = 1.0 - sk * (1.0 - g_sun);
+    float more = (1.0 - lerp(min(sk * LAND_SHADE, LAND_SHADE_MAX), sk, g_water) * (1.0 - g_sun)) / keep * (1.0 - LAND_AWAY * away);
+    /* (the two together take at most LAND_SHADE_CAP of the colour) */
+    float lum = dot(c, float3(0.3, 0.55, 0.15)) * keep;
+    c *= max(keep * lerp(1.0, more, smoothstep(LAND_DARK_LO, LAND_DARK_HI, lum)), min(keep, 1.0 - LAND_SHADE_CAP));
+    c *= lerp(1.0, sun_lit(view), g_sun);
     for (int k = 0; k < 8; k++) {
         if (lpos[k].w <= 0.0)
             break;
@@ -626,8 +651,6 @@ float3 rained(float3 c, float3 view, float tpp, float4 m)
  *    little where the land around rises;
  *  - the distance's blue: the land fades toward the sky's blue with distance before the fog;
  *  - the grade: a little more contrast and colour. */
-static float g_lam = 1, g_occ = 1;
-     /* the sun's angle here (0..1), the sky seen (the bake's) */
 
 float3 sky_tint()
 {

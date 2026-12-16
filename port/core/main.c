@@ -39,7 +39,7 @@
  *   --mission N New Campaign starts at the campaign's mission N (the game's mission numbers:
  *               README.txt), with its briefing and outfitting, and the campaign goes on from
  *               there; only for this run (the game's own start mission, ff_options[0x50], camplist.c)
- *   --preset P  classic, vanilla+ or freefall: the options screen's Preset, chosen before the game
+ *   --preset P  classic, vanilla+ or replica (freefall: its name before): the options screen's Preset, chosen before the game
  *               starts and saved in tnfree.ini (options.c)
  *   --bench     the benchmark: a fixed walk through mission 3 with the settings in tnfree.ini,
  *               timed; the results are added to tnfree-bench.txt next to tnfree.ini (bench.c)
@@ -374,8 +374,9 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--preset") == 0 && i + 1 < argc) {
             preset = argv[++i];
             if (SDL_strcasecmp(preset, "classic") && SDL_strcasecmp(preset, "vanilla+") &&
-                SDL_strcasecmp(preset, "vanillaplus") && SDL_strcasecmp(preset, "freefall")) {
-                port_log("--preset takes classic, vanilla+ or freefall\n");
+                SDL_strcasecmp(preset, "vanillaplus") && SDL_strcasecmp(preset, "replica") &&
+                SDL_strcasecmp(preset, "freefall")) {
+                port_log("--preset takes classic, vanilla+ or replica\n");
                 return 1;
             }
         }
@@ -604,6 +605,10 @@ int main(int argc, char **argv)
         port_options_preset(preset);
         port_log("--preset %s\n", preset);
         port_save_settings();       /* saved as the options screen saves it (also with --game) */
+    }
+    {
+        const char *port_options_preset_now(void);
+        port_log("Settings: the %s preset's\n", port_options_preset_now());
     }
     /* the first start's question (options.c); FREEFALL_WELCOME=1 asks anyway (tests), and test
      * scripts (FREEFALL_SCRIPT) are not asked unless that is set */
