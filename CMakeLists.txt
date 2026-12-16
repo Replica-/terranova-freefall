@@ -7,7 +7,7 @@
 #   Cross-compiling from Linux:       cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-i686.cmake
 #   Linux 32-bit (for testing):       cmake -B build -DCMAKE_TOOLCHAIN_FILE=cmake/linux-i386.cmake
 cmake_minimum_required(VERSION 3.16)
-project(TerraNovaFreefall VERSION 1.0.0 LANGUAGES C ASM)
+project(TerraNovaFreefall VERSION 1.0.1 LANGUAGES C ASM)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
   message(FATAL_ERROR "Terra Nova: Freefall builds as a 32-bit program for now "

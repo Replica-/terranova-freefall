@@ -1,6 +1,29 @@
 TERRA NOVA: FREEFALL - RELEASE NOTES
 ====================================
 
+1.0.1 GPU
+---------
+Built on 1.0.0 (the upstream 1.2 release's features are not in it).
+- GPU rendering (Display page): the graphics card draws the main 3D view
+  and the side screens' cameras in full colour: the ground, objects,
+  water with moving waves, the heat shimmer, blast marks burnt into the
+  land, and the game's explosions, smoke, sparks and dust (Special FX).
+- The sun casts shadows; the hills' shadows stay put as you walk.
+- Daylight: more depth in the sun; Ground variety: textures repeat less;
+  ground materials that take rain and sun their own way; wet ground and
+  puddles in the rain; more stars at night; no fog in clear daylight.
+- Autosave after every mission and cutscene (the three newest kept).
+- The drop ship's pickup point is marked on the map when it is called.
+- Voices in missions are 20% louder.
+- Dark missions dim the cockpit's frame; the screens stay bright.
+- The game runs at above-normal priority: a steadier frame rate while
+  other programs are busy.
+- The Freefall preset is now called Replica.
+- Fixed: rain and snow were swapped with GPU rendering; a crash after a
+  few minutes of fighting (the 2 GB memory limit); walls over the sea
+  along coasts; the loading screen hiding the deployment video.
+- Every detail is in docs/CHANGES.md in the source.
+
 1.0.0 - INITIAL RELEASE
 -----------------------
 - Terra Nova: Strike Force Centauri runs natively on modern Windows,

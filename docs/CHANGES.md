@@ -1,6 +1,8 @@
 # Release notes
 
-## 1.0.0
+## 1.0.1 GPU
+
+Built on 1.0.0; the features of the upstream 1.2 release are not in it.
 
 - **Steadier frame rate when other programs are busy**: the game runs at above-normal priority (Windows), so background programs no longer take its turns. In a test with every core kept busy by another program, the slow game frames in a mission fell from 4.4 a second to 0.1, and 96% of frames were evenly paced instead of 93%. With an idle PC nothing changes (the mission already holds 60 fps). `FREEFALL_PRIORITY=0` keeps normal priority.
 - **The pickup point is marked for you**: when the mission's goals are done and the drop ship is called, the map's nav point is put on the pickup point (the cross on the map, the nav marker on the radar and the compass), as if you had clicked it there. Clicking the map moves it as before.
@@ -35,6 +37,8 @@
 - **Special FX** explosions, smoke and ruins look the same however the frames fall: an explosion's pattern came from the moment and the slot it was first seen in, and a ruin started burning from then rather than from its explosion.
 - The **screens' static after a hit** changes once a game frame, the same on every run (it was drawn again at each refresh of the screen).
 - **GPU rendering**: the water's shallows no longer drop out for a frame each time they change (the picture that brought new ones drew without them), and the card's picture takes the colours the screen has now, as the rest of the display does: a hit's flash or a fade that came after the picture was first drawn left it in the old colours.
+## 1.0.0
+
 - A **crash in the goggles** with the drone's view in the main view is fixed (owner; P144 in BUGS.txt).
 - The **target's box, label and brackets** sit on the target with Dynamic helmet too (owner): they were drawn about ten rows too low, so a small far target was on the box's upper edge. The **drone's brackets** are on the drone in widescreen (they sat up and left of it). P143 in BUGS.txt.
 - **Flying the drone** (Ctrl and the movement keys): at 60 frames a second it turned 2.4 times too fast, because the game turns an aircraft once a frame; it now turns as at the game's 25. And it turns while a forward or back key is held, and a strafe key with a forward or back key flies it diagonally: the game used only one of two held keys (owner; a 1996 bug, G47 in BUGS.txt).
