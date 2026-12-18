@@ -411,10 +411,6 @@ An option that needs another one shows grey until that one is on.
                         Music pack (see FREEFALL MUSIC); the Replica preset
                         chooses it, Vanilla+ and Classic choose Off (the
                         game's own music). Mod sets never change it.
-    Smooth videos       Off or 30 fps: the movies at 30 pictures a second
-                        instead of 15; the graphics card makes the picture
-                        between each two (RIFE). Needs Vulkan graphics
-                        drivers ("not available" without them).
     Movie size          Classic (the movies their own size, as in the
                         game) or Fill screen: each movie as big as the
                         window allows (the briefings twice their size).

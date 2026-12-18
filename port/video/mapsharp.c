@@ -16,7 +16,11 @@
 #include "port.h"
 #include "platform.h"
 
+#include "res.h"
+
 void GfxDrawText(int font, char *s, int x, int y);
+short gr_font_string_width(grs_font *f, char *s);
+short gr_font_string_height(grs_font *f, char *s);
 
 int port_map_kx = 1, port_map_ky = 1;   /* > 1: the map is drawn sharp (sharp3d.c) */
 int port_map_sh;                        /* the game's y shift (hud_35A544) meanwhile */
@@ -259,6 +263,42 @@ void port_map_text(long font, char *s, long x, long y)
     GfxDrawText((int)font, s, 0, 0);
     gr_pop_canvas();
     blocks(x, y, TW, TH);
+}
+
+/* text (wrapped lines too) with the game's one-pixel black outline, each of the font's pixels an
+ * sx x sy block from (x, y) of the picture, in colour col (no clut: the full map's objectives,
+ * hudmain.c port_map_objectives) */
+void port_map_text_scaled(long font, char *s, long x, long y, int sx, int sy, long col)
+{
+    grs_canvas tc;
+    int i, j, pass;
+    int bw = gr_font_string_width(ResGet((Id)font), s) + 2, bh = gr_font_string_height(ResGet((Id)font), s) + 2;
+    if (bw > TW)
+        bw = TW;
+    if (bh > TH)
+        bh = TH;
+    own_canvas(&tc);
+    tc.gc.fcolor = 1;
+    GfxDrawText((int)font, s, 1, 1);
+    gr_pop_canvas();
+    for (pass = 0; pass < 2; pass++)
+        for (j = 0; j < bh; j++)
+            for (i = 0; i < bw; i++) {
+                int on = tbuf[j * TW + i] != 0;
+                if (pass == 0) {        /* the outline: next to a pixel of the text */
+                    int a, b, near = 0;
+                    if (on)
+                        continue;
+                    for (b = -1; b <= 1 && !near; b++)
+                        for (a = -1; a <= 1 && !near; a++)
+                            near = i + a >= 0 && i + a < TW && j + b >= 0 && j + b < TH &&
+                                   tbuf[(j + b) * TW + i + a];
+                    if (!near)
+                        continue;
+                } else if (!on)
+                    continue;
+                fill(x + (i - 1) * sx, y + (j - 1) * sy, x + i * sx, y + j * sy, pass ? (uchar)col : 0);
+            }
 }
 
 void port_map_bitmap(grs_bitmap *bm, long x, long y)

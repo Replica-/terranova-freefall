@@ -299,4 +299,13 @@ int port_gl_sides(void);                /* the side screens drawn by the card to
  * draws its own textured ground and whole water there, the card has no water for them) */
 int port_gl_cur_view(void);
 
+/* FREEFALL_DRED=1 (testing, gpudred.c): D3D12's trail of the GPU's finished commands, in tnfree.log
+ * when the GPU hangs or the game crashes */
+extern int port_dred_on;
+void port_dred_enable(void);            /* before the renderer is made */
+void port_dred_attach(void);            /* after */
+void port_dred_dump(const char *why);
+void port_dred_check(void);
+#define PORT_DRED_MARK(cmd, s) do { if (port_dred_on > 1) SDL_InsertGPUDebugLabel(cmd, s); } while (0)
+
 #endif

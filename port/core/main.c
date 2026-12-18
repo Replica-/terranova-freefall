@@ -502,9 +502,10 @@ int main(int argc, char **argv)
         v[0] = 0;
         ini_read("show_fps", v, sizeof v);
         port_show_fps = !strcmp(v, "on");
-        v[0] = 0;
-        ini_read("smooth_videos", v, sizeof v);     /* off (default) or 30: videosmooth.c */
-        port_smooth_videos = !strcmp(v, "30");
+        /* smooth_videos (RIFE, videosmooth.c) is read no more: always off.  RIFE needs Vulkan, and
+         * a Vulkan device beside the game's D3D12 one on the same card hung the card now and then:
+         * the game uses one graphics API */
+        port_smooth_videos = 0;
     }
     port_keys_load(ini_read);       /* keybindings (keys.c) */
     port_screen_load(ini_read);     /* screen filters (screen.c) */

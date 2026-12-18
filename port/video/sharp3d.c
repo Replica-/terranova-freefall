@@ -1201,6 +1201,7 @@ void port_s3d_render(int slot, void *pview, void *pcam, int mirror)
  * its columns on each side as the main view would have (the map shows more of the land), laid
  * at the right proportions in the stretched window like the main view. */
 extern int port_map_kx, port_map_ky, port_map_sh, port_map_low_h, port_map_pass;
+void port_map_objectives(long right, long w, long h, long kx, long ky, int sharp);     /* hudmain.c */
 static uchar map_terr0[MAX_COLS * MAX_ROWS];
 static uchar map_terr_side[PORT_S3D_SLOTS - 1][SIDE_MAX * MAX_K * MAX_K];
 static uchar map_seen[PORT_S3D_SLOTS][320 * 480];      /* the game's terrain bitmap it was for */
@@ -1332,6 +1333,8 @@ void port_s3d_map(int slot, void *map, long b)
     port_map_sh = (int)sh;
     port_map_low_h = h;
     mapdisp_276EF8((uchar *)&hm, b);
+    if (!slot)                          /* the full map: the mission's objectives (hudmain.c) */
+        port_map_objectives((long)(w + e) * kx, (long)w * kx, H, kx, ky, 1);
     port_map_kx = port_map_ky = 1;
     port_map_pass = 0;
     grd_cap->aspect = aspect;

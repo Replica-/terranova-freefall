@@ -22,12 +22,9 @@ find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 option(FREEFALL_WARNINGS "Show compiler warnings of the decompiled code" OFF)
 option(FREEFALL_SYSTEM_SDL "Use an installed SDL3 (find_package) instead of building it from source" OFF)
-if(WIN32)
-  set(rife_default ON)
-else()
-  set(rife_default OFF)
-endif()
-option(FREEFALL_RIFE "Build tnfree-rife.dll, the optional video smoothing helper (C++, Vulkan; rife/)" ${rife_default})
+# tnfree-rife.dll ("Smooth videos", Vulkan) is no longer used by the game: it draws with one graphics
+# API (D3D12; a Vulkan device beside it hung the card now and then).  ON builds it for --smooth-test.
+option(FREEFALL_RIFE "Build tnfree-rife.dll for --smooth-test only (C++, Vulkan; rife/); the game does not use it" OFF)
 
 # ---- SDL3 (window, input, sound, timers).  By default its source is downloaded and built as a
 # static library, so tnfree.exe stays a single file.  For an offline build, point

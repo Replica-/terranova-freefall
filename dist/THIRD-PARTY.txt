@@ -202,28 +202,6 @@ GeneralUser GS 2.0.3 (Music/GeneralUser-GS.sf2) - the SoundFont the SoundFont
   GeneralUser-GS, commit 684543d5e5ef). The Freefall build takes this copy
   as it is; it is not part of the Freefall source.
 
-THIRD-PARTY COMPONENTS IN TNFREE-RIFE.DLL ("Smooth videos")
-===========================================================
-The full licence texts are in the folder RIFE/licenses.
-
-rife-ncnn-vulkan - RIFE frame interpolation on ncnn and Vulkan
-  Copyright (c) 2020 nihui. MIT licence.
-  Source: https://github.com/nihui/rife-ncnn-vulkan (and
-  third_party/rife-ncnn-vulkan in the Freefall source, with one small change).
-
-RIFE 4.6 model (RIFE/rife-v4.6) - from rife-ncnn-vulkan, MIT licence; RIFE by
-  Zhewei Huang et al. (https://github.com/hzwer/Practical-RIFE, MIT licence).
-
-ncnn - neural network inference
-  Copyright (C) 2017 THL A29 Limited, a Tencent company. BSD 3-Clause licence
-  (parts under the zlib licence). Source: https://github.com/Tencent/ncnn
-
-glslang - shader compiler used by ncnn
-  The Khronos Group Inc. and others: BSD 3-Clause, BSD 2-Clause, MIT and
-  Apache 2.0 licences. Source: https://github.com/KhronosGroup/glslang
-
-Vulkan headers - The Khronos Group Inc., Apache 2.0 or MIT licence.
-
 The Smacker movie decoder, the Miles-compatible sound mixer and the AWE32
 bank converter (port/audio/sbkconv.c, after the SoundFont 1 rules Takashi Iwai
 worked out for awesfx, GPL-2.0 or later) were written for Freefall and are

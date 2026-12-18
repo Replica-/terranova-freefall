@@ -2292,7 +2292,7 @@ static void weather_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const floa
         SDL_BindGPUGraphicsPipeline(wp, wx_pipe);
         SDL_PushGPUVertexUniformData(cmd, 0, u, sizeof u);
         SDL_PushGPUFragmentUniformData(cmd, 0, f, sizeof f);
-        SDL_DrawGPUPrimitives(wp, 6, n, 0, 0);
+        { PORT_DRED_MARK(cmd, "weather"); SDL_DrawGPUPrimitives(wp, 6, n, 0, 0); }
     }
     SDL_EndGPURenderPass(wp);
     if (sfx) {                          /* a pass of their own: the depth read, not a target */
@@ -2309,7 +2309,7 @@ static void weather_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const floa
         SDL_BindGPUFragmentSamplers(wp, 0, &db, 1);
         SDL_PushGPUVertexUniformData(cmd, 0, cam, 8 * sizeof(float));
         SDL_PushGPUFragmentUniformData(cmd, 0, t, sizeof t);
-        SDL_DrawGPUPrimitives(wp, (Uint32)c->snv, 1, 0, 0);
+        { PORT_DRED_MARK(cmd, "special fx"); SDL_DrawGPUPrimitives(wp, (Uint32)c->snv, 1, 0, 0); }
         SDL_EndGPURenderPass(wp);
     }
 }
@@ -2461,7 +2461,7 @@ static void fx_pass(SDL_GPUCommandBuffer *cmd, const Capture *c)
         SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
         SDL_BindGPUFragmentSamplers(rp, 0, &sb, 1);
         SDL_PushGPUVertexUniformData(cmd, 0, size, sizeof size);
-        SDL_DrawGPUPrimitives(rp, (Uint32)c->nfx * 6, 1, 0, 0);
+        { PORT_DRED_MARK(cmd, "fx pass"); SDL_DrawGPUPrimitives(rp, (Uint32)c->nfx * 6, 1, 0, 0); }
     }
     SDL_EndGPURenderPass(rp);
 }
@@ -2618,14 +2618,14 @@ static void shadow_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const float
         bb.buffer = vbuf;
         SDL_BindGPUVertexBuffers(sp, 0, &bb, 1);
         SDL_PushGPUVertexUniformData(cmd, 0, su, sizeof su);
-        SDL_DrawGPUPrimitives(sp, (Uint32)c->nv, 1, 0, 0);
+        { PORT_DRED_MARK(cmd, "shadow land"); SDL_DrawGPUPrimitives(sp, (Uint32)c->nv, 1, 0, 0); }
     }
     if (far_on && far_gpu_n && !c->slm) {
         su[12] = 1;
         bb.buffer = far_vbuf;
         SDL_BindGPUVertexBuffers(sp, 0, &bb, 1);
         SDL_PushGPUVertexUniformData(cmd, 0, su, sizeof su);
-        SDL_DrawGPUPrimitives(sp, (Uint32)far_gpu_n, 1, 0, 0);
+        { PORT_DRED_MARK(cmd, "shadow far land"); SDL_DrawGPUPrimitives(sp, (Uint32)far_gpu_n, 1, 0, 0); }
     }
     if (c->onv && otex) {
         SDL_GPUTextureSamplerBinding os;
@@ -2636,7 +2636,7 @@ static void shadow_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const float
         SDL_BindGPUVertexBuffers(sp, 0, &bb, 1);
         SDL_BindGPUFragmentSamplers(sp, 0, &os, 1);
         SDL_PushGPUVertexUniformData(cmd, 0, rows, 12 * sizeof(float));
-        SDL_DrawGPUPrimitives(sp, (Uint32)c->onv, 1, 0, 0);
+        { PORT_DRED_MARK(cmd, "shadow objects"); SDL_DrawGPUPrimitives(sp, (Uint32)c->onv, 1, 0, 0); }
     }
     if (c->nfx && shf_pipe && fx_pics && linclamp && fxbuf) {  /* the plants' and rocks' pictures (fx_fill) */
         SDL_GPUTextureSamplerBinding fs = { fx_pics, linclamp };
@@ -2646,7 +2646,7 @@ static void shadow_pass(SDL_GPUCommandBuffer *cmd, const Capture *c, const float
         SDL_BindGPUVertexBuffers(sp, 0, &bb, 1);
         SDL_BindGPUFragmentSamplers(sp, 0, &fs, 1);
         SDL_PushGPUVertexUniformData(cmd, 0, rows, 12 * sizeof(float));
-        SDL_DrawGPUPrimitives(sp, (Uint32)c->nfx * 6, 1, 0, 0);
+        { PORT_DRED_MARK(cmd, "shadow fx"); SDL_DrawGPUPrimitives(sp, (Uint32)c->nfx * 6, 1, 0, 0); }
     }
     SDL_EndGPURenderPass(sp);
 }
@@ -3033,9 +3033,16 @@ static SDL_Texture *gl_render_view(SDL_Renderer *r, void *capture, const uint32_
     }
     SDL_UnmapGPUTransferBuffer(dev, tbuf);
 
+    port_dred_check();
     cmd = SDL_AcquireGPUCommandBuffer(dev);
     if (!cmd)
         return NULL;
+    if (port_dred_on > 1) {
+        static unsigned frame;
+        char s[48];
+        SDL_snprintf(s, sizeof s, "picture %u, view %d: uploads", ++frame, c->view);
+        SDL_InsertGPUDebugLabel(cmd, s);
+    }
     cp = SDL_BeginGPUCopyPass(cmd);
     off = 0;
     for (i = 0; i < c->ntex; i++, off += TEX_SIZE) {
@@ -3574,13 +3581,13 @@ static SDL_Texture *gl_render_view(SDL_Renderer *r, void *capture, const uint32_
         SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof vu);
         SDL_PushGPUFragmentUniformData(cmd, 0, look, sizeof look);
         if (c->nv)
-            SDL_DrawGPUPrimitives(rp, (Uint32)c->nv, 1, 0, 0);
+            { PORT_DRED_MARK(cmd, "land"); SDL_DrawGPUPrimitives(rp, (Uint32)c->nv, 1, 0, 0); }
         if (far_on && far_gpu_n) {      /* the far land kept on the card */
             vu[8] = 1;
             bb.buffer = far_vbuf;
             SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
             SDL_PushGPUVertexUniformData(cmd, 0, vu, sizeof vu);
-            SDL_DrawGPUPrimitives(rp, (Uint32)far_gpu_n, 1, 0, 0);
+            { PORT_DRED_MARK(cmd, "far land"); SDL_DrawGPUPrimitives(rp, (Uint32)far_gpu_n, 1, 0, 0); }
         }
     }
     SDL_EndGPURenderPass(rp);
@@ -3624,7 +3631,7 @@ static SDL_Texture *gl_render_view(SDL_Renderer *r, void *capture, const uint32_
             if (!(vbytes || far_on))            /* (look not filled: no ground drawn) */
                 memset(ou + 16, 0, 16 * sizeof(float));
             SDL_PushGPUFragmentUniformData(cmd, 0, ou, sizeof ou);
-            SDL_DrawGPUPrimitives(op, (Uint32)c->onv, 1, 0, 0);
+            { PORT_DRED_MARK(cmd, "objects"); SDL_DrawGPUPrimitives(op, (Uint32)c->onv, 1, 0, 0); }
         }
         SDL_EndGPURenderPass(op);
     }

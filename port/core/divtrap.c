@@ -276,6 +276,10 @@ static void crash_more(const CONTEXT *c)
         if (se && *se)
             port_log("SDL's last error on this thread: %s\n", se);
     }
+    {   /* (FREEFALL_DRED: the GPU's trail, gpudred.c) */
+        extern void port_dred_dump(const char *why);
+        port_dred_dump("the crash");
+    }
     port_log("eax %08lX ebx %08lX ecx %08lX edx %08lX esi %08lX edi %08lX ebp %08lX esp %08lX\n",
              (unsigned long)c->Eax, (unsigned long)c->Ebx, (unsigned long)c->Ecx, (unsigned long)c->Edx,
              (unsigned long)c->Esi, (unsigned long)c->Edi, (unsigned long)c->Ebp, (unsigned long)c->Esp);

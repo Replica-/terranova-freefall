@@ -83,7 +83,7 @@ static const KeyAction actions[] = {
     { "squad1", "Talk to squadmate 1", { SDL_SCANCODE_F1, NONE } },
     { "squad2", "Talk to squadmate 2", { SDL_SCANCODE_F2, NONE } },
     { "squad3", "Talk to squadmate 3", { SDL_SCANCODE_F3, NONE } },
-    { "squad_all", "Talk to the squad", { SDL_SCANCODE_F4, NONE } },
+    { "squad_all", "Talk to the squad", { SDL_SCANCODE_F4, SDL_SCANCODE_F4 } },   /* (2nd: ` by default) */
     { "objectives", "Mission objectives", { SDL_SCANCODE_F8, NONE } },
     { "map_squad", "Map: squad info", { SDL_SCANCODE_F9, NONE } },
     { "map_sensor", "Map: sensor range", { SDL_SCANCODE_F10, NONE } },
@@ -166,6 +166,15 @@ static void make_lists(void)
     }
     for (i = 0; i < (int)(sizeof adv_defaults / sizeof adv_defaults[0]); i++)
         defkey[1][adv_defaults[i][0]][adv_defaults[i][1]] = adv_defaults[i][2];
+    /* both styles: ` is the ENTIRE SQUAD button (the game's F4: the same call as its click) instead
+     * of the game's own ` function (a crouch posture on / off, playkey.c; it can be bound again) */
+    for (a = 0; a < NACT; a++)
+        for (st = 0; st < NSTYLE; st++) {
+            if (!strcmp(actions[a].name, "squad_all"))
+                defkey[st][a][1] = SDL_SCANCODE_GRAVE;
+            else if (!strcmp(actions[a].name, "biped"))
+                defkey[st][a][0] = NONE;
+        }
 }
 
 int port_keys_count(void) { make_lists(); return nlist[style()]; }
@@ -243,8 +252,7 @@ static void rebuild(void)
         for (s = 0; s < 2; s++)
             if (actions[a].game[s] != NONE && bound[st][a][s] != NONE && in_style(st, a))
                 xlat[bound[st][a][s]] = (short)actions[a].game[s];
-    built = st;
-}
+    built = st;}
 
 /* the selected style's keys back to its defaults */
 void port_keys_reset(void)

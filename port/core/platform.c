@@ -1423,8 +1423,11 @@ static void make_renderer(void)
         SDL_SetStringProperty(p, SDL_PROP_RENDERER_CREATE_NAME_STRING, "gpu");
         SDL_SetBooleanProperty(p, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_SPIRV_BOOLEAN, true);
         SDL_SetBooleanProperty(p, SDL_PROP_RENDERER_CREATE_GPU_SHADERS_DXIL_BOOLEAN, true);
+        port_dred_enable();
         renderer = SDL_CreateRendererWithProperties(p);
         SDL_DestroyProperties(p);
+        if (renderer)
+            port_dred_attach();
         if (!renderer) {
             port_log("The GPU renderer is not available (%s): screen filters that need shaders are off.\n",
                      SDL_GetError());

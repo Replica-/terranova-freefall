@@ -698,10 +698,9 @@ void port_screen_preset(int p)
         port_ground_variety = 1;
         port_daylight = 1;
     }
-    if (p > 0 && !port_smooth_videos)
-        vsmooth_start(0, -1);           /* loads in the background; the next movie is smoothed */
-    port_smooth_videos = p > 0;
-    movie_fill = 0;                     /* Classic in every preset (owner; Vanilla+ had
+    /* (Smooth videos is gone: RIFE ran on Vulkan beside the game's D3D12, and two graphics APIs
+     * in one process hung the card now and then) */
+    movie_fill = 0;                    /* Classic in every preset (owner; Vanilla+ had
                                            Fill screen before) */
     serial++;
 }
@@ -716,7 +715,7 @@ int port_screen_is_preset(int p)
            !fxaa == !f && port_terrain == (on ? 2 : 0) && !port_far_smooth == !f && port_obj_dist == (f ? 2 : v) &&
            !port_enemy_dist == !f && !port_fog == !on && port_truecol == (f ? 2 : 0) && port_water_full == (f ? 2 : on) &&
            !port_water_ripples == !on && !port_water_fx == !on && !port_map_smooth && !port_tree_size == !f &&
-           !port_burn == !f && port_helmet_motion == f && !port_ir_style == !on && !port_smooth_videos == !on && !movie_fill;
+           !port_burn == !f && port_helmet_motion == f && !port_ir_style == !on && !movie_fill;
 }
 
 int port_screen_is_value(int i)

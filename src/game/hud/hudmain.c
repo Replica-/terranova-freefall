@@ -69,6 +69,8 @@ extern int port_mouselook;              /* port/ui/options.c: Advanced controls 
 int port_aim_box_now(void);             /* port/ui/options.c: "Auto-aim" box, pixels each way (20 the game's, 0 Off) */
 extern int port_aim_sign;               /* port/ui/options.c: "Auto-aim highlight" On / Off */
 void port_hud_aim_sign(void);
+extern int port_map_obj_drawn;          /* the full map's objectives (below, hud_map_draw) */
+void port_map_objectives(long right, long w, long h, long kx, long ky, int sharp);
 #endif
 
 #define HUD_CAM ((FfCamera *)game_camera)
@@ -1882,7 +1884,69 @@ void hud_map_draw(void)
     fill_type_0();
     hud_map_legend();
     hud_msg_draw();
+#ifndef TN_WATCOM_ABI
+    /* the map not drawn sharp: the objectives on the game's own canvas, the font's full size */
+    if (!port_map_obj_drawn)
+        port_map_objectives(hud_w_389DF4->canvas.bm.w, hud_w_389DF4->canvas.bm.w,
+                            hud_w_389DF4->canvas.bm.h, 1, 1, 0);
+    port_map_obj_drawn = 0;
+#endif
 }
+
+#ifndef TN_WATCOM_ABI
+/* Freefall: the mission's objectives and their states (the F8 banner's lines, its colours) at the
+ * top right of the full map (M), in the map legend's font: right-aligned at x = right (the map's
+ * 4:3 part w x h: widescreen's extra columns are behind the cockpit's frame).  On the sharp map
+ * (port_s3d_map, kx x ky of its pixels a game pixel) the font's pixels are half as big as the
+ * game's (sharp != 0: drawn into that picture); else on the game's canvas. */
+int port_map_obj_drawn;
+void port_map_text_scaled(long font, char *s, long x, long y, int sx, int sy, long col);
+
+void port_map_objectives(long right, long w, long h, long kx, long ky, int sharp)
+{
+    enum { FONT = 0x1F7, COL = 0x1D, COL_DONE = 0x84, COL_STATE = 0x44 };
+    int sx = kx / 2 > 1 ? (int)(kx / 2) : 1, sy = ky / 2 > 1 ? (int)(ky / 2) : 1;
+    long x0 = right - w * 9 / 25, x1 = right - 4 * kx, y = h / 10, line;
+    signed char m = (signed char)game_359708;
+    if (!sharp)
+        sx = sy = 1;
+    for (line = 1; line <= 3; line++) {
+        char b0[0x200], b78[0x28];
+        long color = COL_STATE, tw, room;
+        short h;
+        Ref ref;
+        int n;
+        if (strlen(RefGet(0x1750000 + m * 3 + line - 1)) < 2)
+            continue;
+        switch ((uchar)(ordn_mission_state[0x808 + line] - 1)) {
+        case 0: color = COL_DONE; ref = 0x172000D; break;
+        case 1: ref = 0x172000E; break;
+        case 2: ref = 0x1720010; break;
+        case 3: ref = 0x172000F; break;
+        default: ref = 0x1710036; break;
+        }
+        s_strcpy(b78, RefGet(ref));
+        s_strcpy(b0, RefGet(0x1720009 + line));
+        s_strcat(b0, RefGet(0x1750000 + m * 3 + line - 1));
+        tw = gr_font_string_width(ResGet(FONT), b78) * sx;
+        h = gr_font_string_height(ResGet(FONT), b78);
+        room = (x1 - x0 - tw - 4 * sx) / sx;
+        if (room > 600)
+            room = 600;
+        n = gr_font_string_wrap(ResGet(FONT), b0, (short)room);
+        if (sharp) {
+            port_map_text_scaled(FONT, b0, x0, y, sx, sy, COL);
+            port_map_text_scaled(FONT, b78, x1 - tw, y + (n - 1) * h * sy, sx, sy, color);
+        } else {
+            hud_268098(FONT, b0, (short)x0, (short)y, COL);
+            hud_268098(FONT, b78, (short)(x1 - tw), (short)((n - 1) * h + y), color);
+        }
+        y += (long)h * sy * (n + 1) - (long)h * sy / 2;
+    }
+    if (sharp)
+        port_map_obj_drawn = 1;
+}
+#endif
 
 /* The map, then the layer legend (a bitmap of what is under it, darkened, with a title line,
  * check marks and the four layer names) at hud_map_pos. */

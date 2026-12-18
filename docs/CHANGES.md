@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- **One graphics API: Smooth videos is gone.** The game draws with D3D12; "Smooth videos" ran RIFE (`tnfree-rife.dll`) on the same graphics card through Vulkan, loaded at start and kept for the whole session. Every graphics card hang seen (a GPU reset: DXGI_ERROR_DEVICE_HUNG, then a crash in SDL) had that Vulkan device beside the game's, and D3D12's breadcrumbs (`FREEFALL_DRED=1`, `port/video/gpudred.c`) showed the card stopped on trivial work (a screen clear after four copies), not on anything heavy the game drew. RIFE on the processor instead was 2 to 3½ times too slow for real time (112 ms an in-between picture for a 320x200 movie, 223 ms for 480x240; 66 ms needed). The option is off the Display page, `smooth_videos` in `tnfree.ini` is ignored, the presets no longer set it, and the DLL is no longer built (`FREEFALL_RIFE` OFF; ON builds it for `--smooth-test` alone) or packaged. Movies play at their own 15 pictures a second.
+- **The mission's objectives on the full map** (M): at its top right, each with its state, in the map legend's small font (half its size on the sharp map) with the F8 banner's colours.
+- **` is the ENTIRE SQUAD button** (the game's F4, the same call as the click), in both controls styles. The game's own ` (a crouch posture) has no key by default; it can be bound on the controls page.
+
 ## 1.0.1 GPU
 
 Built on 1.0.0; the features of the upstream 1.2 release are not in it.

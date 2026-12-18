@@ -7,7 +7,7 @@
 # with their READMEs (a mod is a zip put straight into Mods). From the third argument's folder,
 # Music also gets the GeneralUser GS SoundFont and its licence (tools/fetch-generaluser.sh) and
 # the Freefall Music pack, Freefall-MP3.zip, and Mods the Freefall Mod Pack, Freefall.zip
-# (tools/fetch-freefall-files.sh); when it was built, tnfree-rife.dll with the RIFE folder.
+# (tools/fetch-freefall-files.sh).
 # (The options screen's preview pictures are built into tnfree.exe, CMakeLists.txt.)
 set -e
 exe=$1
@@ -44,15 +44,5 @@ fi
 if [ -n "$dl" ] && [ -f "$dl/Freefall.zip" ]; then
   cp "$dl/Freefall.zip" "$out/Mods/"
 fi
-# "Smooth videos": tnfree-rife.dll, the RIFE model and the licences of what is in the DLL
-build=$(dirname "$exe")
-if [ -f "$build/tnfree-rife.dll" ]; then
-  cp "$build/tnfree-rife.dll" "$out/"
-  mkdir -p "$out/RIFE/rife-v4.6" "$out/RIFE/licenses"
-  cp "$build/RIFE/rife-v4.6/flownet.param" "$build/RIFE/rife-v4.6/flownet.bin" "$out/RIFE/rife-v4.6/"
-  crlf "$root/third_party/rife-ncnn-vulkan/LICENSE" "$out/RIFE/licenses/rife-ncnn-vulkan.txt"
-  crlf "$build/rife-deps/ncnn/LICENSE.txt" "$out/RIFE/licenses/ncnn.txt"
-  crlf "$build/rife-deps/ncnn/glslang/LICENSE.txt" "$out/RIFE/licenses/glslang.txt"
-  crlf "$build/rife-deps/Vulkan-Headers/LICENSE.md" "$out/RIFE/licenses/Vulkan-Headers.txt"
-fi
+# (tnfree-rife.dll, "Smooth videos", is not shipped: the game uses one graphics API, D3D12)
 echo "packaged Terra Nova: Freefall $version ($commit) in $out"
