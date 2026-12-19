@@ -1,4 +1,4 @@
-/* FREEFALL_DRED=1 (testing): D3D12's "device removed extended data". The driver keeps a trail of
+/* D3D12's "device removed extended data" (on; FREEFALL_DRED=0 turns it off). The driver keeps a trail of
  * the commands the GPU finished ("breadcrumbs", with the labels the GPU drawing puts between its
  * passes); when the GPU hangs or the game crashes, the trail is written to tnfree.log, ending at the
  * command the GPU was on. Turned on before the renderer makes its device; the device itself is
@@ -30,7 +30,8 @@ void port_dred_enable(void)
     ID3D12DeviceRemovedExtendedDataSettings1 *s1 = NULL;
     ID3D12DeviceRemovedExtendedDataSettings *s = NULL;
 
-    if (tried++ || !SDL_getenv("FREEFALL_DRED") || !SDL_atoi(SDL_getenv("FREEFALL_DRED")))
+    /* on unless FREEFALL_DRED=0: a hang has to leave its trail whichever way the game was started */
+    if (tried++ || (SDL_getenv("FREEFALL_DRED") && !SDL_atoi(SDL_getenv("FREEFALL_DRED"))))
         return;
     d = LoadLibraryA("d3d12.dll");
     get = d ? (dbg_fn)(void *)GetProcAddress(d, "D3D12GetDebugInterface") : NULL;
@@ -141,7 +142,15 @@ void port_dred_dump(const char *why)
         for (b = bo.pHeadAutoBreadcrumbNode; b; b = b->pNext) {
             UINT done = b->pLastBreadcrumbValue ? *b->pLastBreadcrumbValue : 0, i, lo, hi;
             const WCHAR *last = NULL;
+            UINT c;
             nodes++;
+            /* one line for every list in the trail (the finished ones too: the one before the
+             * stop may be what the card was still working on), with the labels it holds */
+            port_log("DRED: #%d %ls: %u of %u%s", nodes, b->pCommandListDebugNameW ? b->pCommandListDebugNameW : L"-",
+                     done, b->BreadcrumbCount, done < b->BreadcrumbCount ? " NOT FINISHED" : "");
+            for (c = 0; c < b->BreadcrumbContextsCount && c < 14; c++)
+                port_log(" [%ls @%u]", b->pBreadcrumbContexts[c].pContextString, b->pBreadcrumbContexts[c].BreadcrumbIndex);
+            port_log("\n");
             if (done >= b->BreadcrumbCount || shown >= 6)
                 continue;
             shown++;

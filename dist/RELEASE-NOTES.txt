@@ -1,6 +1,23 @@
 TERRA NOVA: FREEFALL - RELEASE NOTES
 ====================================
 
+1.0.2 GPU
+---------
+Built on 1.0.0 (the upstream 1.2 release's features are not in it).
+- The graphics card should no longer hang in long fights (the likely cause
+  removed): the game now waits for the card to finish each 3D picture, so
+  the picture and the screen composition never overlap on it. In a test
+  battle that hung the card twice in 3.5 hours this ran 2.4 hours without
+  one; too few hangs to be sure. If it hangs, tnfree.log now has the trail
+  of what the card was doing: please send it.
+- Smooth videos is gone: it ran a second graphics API (Vulkan) beside the
+  game's D3D12 on the same card. The movies play at their own 15 pictures a
+  second.
+- The mission's objectives are shown at the top right of the full-screen
+  map (M).
+- The ` key selects the entire squad (like the ENTIRE SQUAD button); the
+  game's own ` function (a crouch) can be bound on the controls page.
+
 1.0.1 GPU
 ---------
 Built on 1.0.0 (the upstream 1.2 release's features are not in it).

@@ -1286,6 +1286,9 @@ void port_gl_poly(const PortGlVert *v, int n, const uint8_t *tex, int colour, co
 /* ------------------------------------------------------------------ the display's thread */
 static SDL_Renderer *g_r;
 static SDL_GPUDevice *dev;
+static unsigned pic_no;                 /* the GPU pictures made (the trail's labels, FREEFALL_GPU_SYNC) */
+static int gpu_sync_ms = -1;            /* FREEFALL_GPU_SYNC, read once: the pictures logged from this long */
+static int gpu_sync_off;                /* ... 0: the pictures are not waited for */
 static int broken;
 
 int port_gl_working(void)
@@ -3037,10 +3040,10 @@ static SDL_Texture *gl_render_view(SDL_Renderer *r, void *capture, const uint32_
     cmd = SDL_AcquireGPUCommandBuffer(dev);
     if (!cmd)
         return NULL;
+    pic_no++;
     if (port_dred_on > 1) {
-        static unsigned frame;
         char s[48];
-        SDL_snprintf(s, sizeof s, "picture %u, view %d: uploads", ++frame, c->view);
+        SDL_snprintf(s, sizeof s, "picture %u, view %d: uploads", pic_no, c->view);
         SDL_InsertGPUDebugLabel(cmd, s);
     }
     cp = SDL_BeginGPUCopyPass(cmd);
@@ -3637,7 +3640,32 @@ static SDL_Texture *gl_render_view(SDL_Renderer *r, void *capture, const uint32_
     }
     fx_pass(cmd, c);
     weather_pass(cmd, c, cam, pal);
-    if (!SDL_SubmitGPUCommandBuffer(cmd))
+    if (gpu_sync_ms < 0) {
+        /* FREEFALL_GPU_SYNC=0 submits without waiting, <ms> logs the pictures that took that long */
+        const char *e = SDL_getenv("FREEFALL_GPU_SYNC");
+        gpu_sync_ms = e ? SDL_atoi(e) : 500;
+        gpu_sync_off = e && !SDL_atoi(e);
+    }
+    if (!gpu_sync_off) {
+        /* The card finishes each picture before the next one starts: with the game's drawing and
+         * SDL's screen composition (which reads its pictures) allowed to overlap on the card, a
+         * long fight of explosions and destroyed buildings hung the card now and then (the
+         * trail's last list stuck on the composition's first clear; 2 hangs in 3.5 hours of a
+         * test battle, none in 2.4 hours with this wait).  Pictures that took gpu_sync_ms or more
+         * are logged (the queue's earlier work included), with their number (the trail's
+         * "picture N" label) */
+        SDL_GPUFence *fe = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+        Uint64 t0 = SDL_GetTicksNS();
+        double ms;
+        if (!fe)
+            return NULL;
+        SDL_WaitForGPUFences(dev, true, &fe, 1);
+        SDL_ReleaseGPUFence(dev, fe);
+        ms = (SDL_GetTicksNS() - t0) / 1e6;
+        if (ms >= gpu_sync_ms)
+            port_log("GPU picture %u (view %d) took %.1f ms to finish: ground %lu, objects %lu, effects %d, special fx %lu vertices\n",
+                     pic_no, c->view, ms, (unsigned long)(c->nv / 3), (unsigned long)(c->onv / 3), c->nfx, (unsigned long)c->snv);
+    } else if (!SDL_SubmitGPUCommandBuffer(cmd))
         return NULL;
     port_gl_ok = 1;
     {
