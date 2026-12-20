@@ -192,12 +192,23 @@ void terrmesh_29F2B4(void)
         s->count += g->count;
         nd = first = g->first;
         for (;;) {
-            terrmesh_29F56C(nd, rec);
-            rec->node = nd;
-            if (terrmesh_29F6EC(nd, rec))
-                rec++;
-            else
+#ifndef TN_WATCOM_ABI
+            if (PORT_BURN_NODE(nd))
+                /* "Tree explosion" (port/mods/burn.c): a burn or stump on a square is a node with
+                 * tmpl 0xFF00 + its id, no tile object: left out as an object with no mesh
+                 * shape is.  Read as a tile, tile_tmpls[0xFF00..] is past the table: a crash
+                 * (bad memory read in terrmesh_29F56C) after fuel pods were blown up (P149) */
                 s->count--;
+            else
+#endif
+            {
+                terrmesh_29F56C(nd, rec);
+                rec->node = nd;
+                if (terrmesh_29F6EC(nd, rec))
+                    rec++;
+                else
+                    s->count--;
+            }
             if (nd->next == first)
                 break;
             nd = nd->next;
