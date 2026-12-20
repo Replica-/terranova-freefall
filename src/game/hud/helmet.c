@@ -1423,6 +1423,80 @@ void helm_2635C0(HudWidget *w)
     w->flags |= 0x20;
 }
 
+#ifndef TN_WATCOM_ABI
+/* Freefall: the armor of the four sides in % as numbers beside the suit figure (front above, back
+ * below, left and right at its sides; the figure's parts 0, 1, 2, 3 are the sides 0, 1, 3, 2), small
+ * text the window draws at its own resolution (port/include/hdtext.h).  fig: the figure's pixels
+ * (fw x fh, 0 where it is see-through), drawn at (fx, fy) of the current canvas: the numbers stay
+ * while those pixels do. */
+extern int port_smooth_text;
+extern volatile int port_hd_text_ok;
+float port_hd_vec_width(const char *s, float size);
+int port_hd_vec_label(uchar *bits, int row, int w, int h, const char *s, int x, int y, float size, int colour,
+                      const short *wx, const short *wy, int nw);
+
+static void suit_percentages(short slot, int fx, int fy, int fw, int fh, const uchar *fig, int frow)
+{
+    static const char side[4] = { 0, 1, 3, 2 };         /* top, left, right, bottom */
+    const float size = 6.2f;
+    short wx[8], wy[8];
+    int i, n = 0, count = 0, j;
+
+    if (!port_smooth_text || !port_hd_text_ok)
+        return;
+    for (j = 0; j < fh; j++)                            /* the figure's pixels: eight spread over it */
+        for (i = 0; i < fw; i++)
+            count += fig[j * frow + i] != 0;
+    {   /* (every count / 8 th of them) */
+        int seen = 0, step = count / 8 > 0 ? count / 8 : 1;
+        n = 0;
+        for (j = 0; j < fh; j++)
+            for (i = 0; i < fw; i++)
+                if (fig[j * frow + i] && seen++ % step == 0 && n < 8) {
+                    wx[n] = (short)(fx + i);
+                    wy[n] = (short)(fy + j);
+                    n++;
+                }
+    }
+    for (i = 0; i < 4; i++) {
+        uchar *r = PBA(slot) + side[i] * 7;
+        long cur = *(short *)(r + 0x15), mx = *(short *)(r + 0x17), pct = mx ? cur * 100 / mx : 0;
+        char buf[8];
+        int x, y;
+        float wd;
+
+        if (pct == 0 && cur > 0)
+            pct = 1;
+        if (pct < 0)
+            pct = 0;
+        if (pct > 100)
+            pct = 100;
+        if (pct >= 100) {
+            buf[0] = '1';
+            buf[1] = '0';
+            buf[2] = '0';
+            buf[3] = 0;
+        } else if (pct >= 10) {
+            buf[0] = (char)('0' + pct / 10);
+            buf[1] = (char)('0' + pct % 10);
+            buf[2] = 0;
+        } else {
+            buf[0] = (char)('0' + pct);
+            buf[1] = 0;
+        }
+        wd = port_hd_vec_width(buf, size);
+        x = fx + (fw - (int)(wd + 0.5f)) / 2;           /* above and below: centred on the figure */
+        y = i == 0 ? fy - 9 : fy + fh + 2;
+        if (i == 1 || i == 2) {                         /* beside it, level with its middle */
+            y = fy + fh / 2 - 4;
+            x = i == 1 ? fx - (int)(wd + 0.5f) - 3 : fx + fw + 3;
+        }
+        port_hd_vec_label(grd_canvas->bm.bits, grd_canvas->bm.row, grd_canvas->bm.w, grd_canvas->bm.h, buf, x, y, size,
+                          0x1D, wx, wy, n);
+    }
+}
+#endif
+
 void helm_2635C8(short slot, LGRect *r)
 {
     grs_bitmap *bm, tmp;
@@ -1461,6 +1535,7 @@ void helm_2635C8(short slot, LGRect *r)
     BITMAP(&tmp, pos.x, pos.y);
 #ifndef TN_WATCOM_ABI
     port_s3d_hudbits(&tmp, pos.x, pos.y);       /* the display: all its pixels the HUD's */
+    suit_percentages(slot, pos.x, pos.y, bm->w, bm->h, tmp.bits, tmp.row);
 #endif
     ffmem_2C4FE4(tmp.bits);
 }

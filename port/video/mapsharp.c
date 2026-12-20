@@ -19,6 +19,7 @@
 #include "res.h"
 
 void GfxDrawText(int font, char *s, int x, int y);
+extern int port_text_raw;               /* mfdtext.c: draw the game's letters as they are */
 short gr_font_string_width(grs_font *f, char *s);
 short gr_font_string_height(grs_font *f, char *s);
 
@@ -260,7 +261,9 @@ void port_map_text(long font, char *s, long x, long y)
 {
     grs_canvas tc;
     own_canvas(&tc);
+    port_text_raw++;
     GfxDrawText((int)font, s, 0, 0);
+    port_text_raw--;
     gr_pop_canvas();
     blocks(x, y, TW, TH);
 }
@@ -279,7 +282,9 @@ void port_map_text_scaled(long font, char *s, long x, long y, int sx, int sy, lo
         bh = TH;
     own_canvas(&tc);
     tc.gc.fcolor = 1;
+    port_text_raw++;
     GfxDrawText((int)font, s, 1, 1);
+    port_text_raw--;
     gr_pop_canvas();
     for (pass = 0; pass < 2; pass++)
         for (j = 0; j < bh; j++)

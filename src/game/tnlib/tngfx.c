@@ -236,10 +236,66 @@ void gfx_2E4238(Ref ref, int x, int y)
 }
 
 /* Draws a string with a font resource (canvas table entry 315 = font string). */
+#ifndef TN_WATCOM_ABI
+extern int port_smooth_text, port_text_raw;     /* port/ui/mfdtext.c: "HUD text: Smooth" */
+extern volatile int port_hd_text_ok;
+int port_hd_mask_line(unsigned char *bits, int row, int w, int h, const unsigned char *mask, int mw, int mh, int x, int y,
+                      int colour, float rel);
+
+/* One line of the font as an HD line (port/include/hdtext.h): the game draws its letters on a canvas
+ * of their own (the mask), and the window draws that over the screen smoothed to its pixels, rel
+ * times the font's size, from (x, y) of the current canvas.  0: not possible, draw it as the game does. */
+int port_hd_text(int font, const char *s, int x, int y, float rel);
+int port_hd_text(int font, const char *s, int x, int y, float rel)
+{
+    static unsigned char mask[256 * 20];
+    grs_font *ft;
+    grs_canvas tc;
+    grs_bitmap *bm = &grd_canvas->bm;
+    short lw = 0, lh = 0;
+    long fc = grd_canvas->gc.fcolor;
+
+    if (!port_smooth_text || !port_hd_text_ok || port_text_raw || bm->type != BMT_FLAT8)
+        return 0;
+    ft = ResGet((Id)font);
+    gr_font_string_size(ft, (char *)s, &lw, &lh);
+    if (lw < 1 || lh < 1 || lw > 256 || lh > 20)
+        return 0;
+    memset(mask, 0, (size_t)lw * lh);
+    gr_init_canvas(&tc, mask, BMT_FLAT8, lw, lh);
+    tc.gc.fcolor = 1;
+    gr_push_canvas(&tc);
+    WATCOM_CALL(grd_canvas_table[315], (long)ft, (long)s, (short)0, (short)0);
+    gr_pop_canvas();
+    return port_hd_mask_line(bm->bits, bm->row, bm->w, bm->h, mask, lw, lh, x, y, (int)fc, rel);
+}
+#endif
+
 void GfxDrawText(int font, char *s, int x, int y)
 {
     void (**tab)() = grd_canvas_table;
     void *f = ResGet((Id)font);
+#ifndef TN_WATCOM_ABI
+    if (port_smooth_text && port_hd_text_ok && !port_text_raw && (font == 0x1F7 || font == 0x1F8) &&
+        grd_canvas->bm.type == BMT_FLAT8) {
+        grs_font *ft = f;
+        char ln[0x100];
+        int n;
+
+        while (*s) {                    /* a line at a time, the window's to draw (the game's own letters, smoothed) */
+            for (n = 0; s[n] && s[n] != '\n' && n < (int)sizeof ln - 1; n++)
+                ln[n] = s[n];
+            ln[n] = 0;
+            if (n && !port_hd_text(font, ln, x, y, 1.0f))
+                WATCOM_CALL(tab[315], (long)f, (long)ln, (short)x, (short)y);
+            y += ft->h;
+            s += n;
+            if (*s)
+                s++;
+        }
+        return;
+    }
+#endif
     WATCOM_CALL(tab[315], (long)f, (long)s, (short)x, (short)y);
 }
 
@@ -283,6 +339,18 @@ static void gfx_blit_setup(LGRect *r)
 /* Copies rectangle r of the back canvas to the same place on the screen. */
 #ifndef TN_WATCOM_ABI
 void port_s3d_blit(const void *rect);   /* port/video/sharp3d.c */
+
+/* the back canvas (port/ui/mfdtext.c: where the HUD's text is, to draw it again at the window's resolution) */
+int port_back_canvas(const uchar **bits, int *row, int *h);
+int port_back_canvas(const uchar **bits, int *row, int *h)
+{
+    if (!tnui_back_canvas.bm.bits || tnui_back_canvas.bm.type != BMT_FLAT8)
+        return 0;
+    *bits = tnui_back_canvas.bm.bits;
+    *row = tnui_back_canvas.bm.row;
+    *h = tnui_back_canvas.bm.h;
+    return 1;
+}
 #endif
 
 void GfxBlit(LGRect *r)

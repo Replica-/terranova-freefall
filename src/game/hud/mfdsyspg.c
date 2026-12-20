@@ -37,6 +37,16 @@ static void draw_ufr(Ref ref, long x, long y)
     WATCOM_CALL(grd_canvas_table[DRAW_DEVICE_UBITMAP + 2 * bm->type], (long)bm, x, y);
 }
 
+#ifndef TN_WATCOM_ABI
+/* "System status screen: One page" (port/ui/options.c): the damaged-systems pages and the
+ * armor page on one page, in the smallest font that fits them; it is the right MFD's first
+ * screen, and a weapon change shows the weapon page for a few seconds before it comes back */
+extern int port_compact_status;
+static int compact_page(uchar *p);
+static int compact_active;              /* the last draw was the one page (the view was big enough) */
+#define COMPACT_FLASH_MS 3000
+#endif
+
 void mfdpage_271620(HudWidget *w, uchar on)
 {
     if (on) {
@@ -55,6 +65,10 @@ void mfdpage_271648(HudWidget *w, HudEvent *ev)
 {
     uchar c = mfdpage_35B276;
 
+#ifndef TN_WATCOM_ABI
+    if (port_compact_status && compact_active)      /* one page: nothing to turn to */
+        return;
+#endif
     if (ev->type == 1) {
         c = (uchar)(((uchar)mfdpage_35B276 + 1) % ((uchar)mfdpage_35B274 + 1));
         DIRTY(HUD_VIEW_W(2));
@@ -69,6 +83,12 @@ void mfdpage_271684(long view)
 
 void mfdpage_271690(void)
 {
+#ifndef TN_WATCOM_ABI
+    if (port_compact_status && (compact_active = compact_page(PLAYER_P)) != 0) {
+        /* (drawn) */
+        return;
+    }
+#endif
     if (mfdpage_35B276 == mfdpage_35B274)
         mfdpage_27172C(PLAYER_P);
     else
@@ -180,9 +200,84 @@ void mfdpage_271C0C(void)
 {
     if (hud_views[2].mode != 0xB)
         hudview_26C224(2, 0xB);
+#ifndef TN_WATCOM_ABI
+    else if (port_compact_status && compact_active)     /* one page: the key goes back to the weapon */
+        hudview_26C224(2, 0xA);
+#endif
     else if (mfdpage_35B276 == mfdpage_35B274) {
         mfdpage_35B276 = 0;
         DIRTY(HUD_VIEW_W(2));
     } else
         hudview_26C224(2, 0xA);
 }
+
+#ifndef TN_WATCOM_ABI
+/* the colour of a percentage line (the armor page's: green, yellow, red, none) */
+static long status_color(long cur, long mx)
+{
+    if (cur > mx * 0x49 / 100)
+        return 0x82;
+    if (cur < mx * 0x25 / 100 && cur > 0)
+        return 0x41;
+    if (cur == 0)
+        return 0x25;
+    return 0x4D;
+}
+
+/* One page: the title and every system, the most damaged first (as the pages had them), in the game's
+ * own font (GfxDrawText smooths it at the window's resolution, port/ui/mfdtext.c): the names on the
+ * left in white, the percentages on the right in the damage colour, a gap under the title.  The
+ * armor levels are on the suit figure in the view instead (helmet.c).  False (draw the original
+ * pages) when the view is too small (the low resolution cockpit). */
+static int compact_page(uchar *p)
+{
+    uchar list[0x200];
+    uchar *sys;
+    char buf[0x40], *name;
+    long n = 0, idx, i, W, H, y, room;
+
+    W = grd_canvas->bm.w;
+    H = grd_canvas->bm.h;
+    if (W < 82 || H < 104)
+        return 0;
+    draw_ufr(0x23D0009, 0, 0);
+    sys = *(uchar **)(p + 0x96);
+    for (idx = 0; idx < MU16(p + 0x9A) && n < 0xFF; idx++, sys += 5)
+        if (idx) {
+            long mx = MU16(sys + 1);
+            list[n * 2 + 1] = (uchar)(mx ? MU16(sys + 3) * 100 / mx : 0);
+            list[n * 2] = (uchar)idx;
+            n++;
+        }
+    lg_qsort(list, n, 2, WATCOM_FN(mfdpage_271828));
+    FCOLOR(0x4E);
+    GfxDrawText(0x1F7, (char *)RefGet(0x171002A), 4, 1);
+    y = 15;
+    room = (H - y) / 11;                /* (the most damaged are first) */
+    for (i = 0; i < n && i < room; i++, y += 11) {
+        long pct = list[i * 2 + 1];
+        name = RefGet(0x16E0060 + list[i * 2]);
+        lg_sprintf(buf, RefGet(0x171002D), (int)pct);
+        FCOLOR(0x1D);
+        GfxDrawText(0x1F7, name, 4, y);
+        FCOLOR(status_color(pct, 100));
+        GfxDrawText(0x1F7, buf, W - 4 - gr_font_string_width(ResGet(0x1F7), buf), y);
+    }
+    return 1;
+}
+
+/* a weapon was picked (pbasim.c): the right screen shows the weapon page for a few seconds and
+ * then goes back to the status */
+void port_status_weapon_flash(void)
+{
+    HudView *v = &hud_views[2];
+
+    if (!port_compact_status)
+        return;
+    if (v->mode == 0xB) {
+        hudview_26C224(2, 0xA);
+        hudview_26C2F0(2, 0xB, COMPACT_FLASH_MS);
+    } else if (v->mode == 0xA && (v->flags & 1))
+        hudview_26C2F0(2, 0xB, COMPACT_FLASH_MS);
+}
+#endif

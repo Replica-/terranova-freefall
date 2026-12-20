@@ -376,6 +376,25 @@ An option that needs another one shows grey until that one is on.
                         In the goggles with the side screens hidden (Tab) the
                         cone and your mark stand still where the middle
                         screen's map is, in its middle.
+    System status screen
+                        Original pages or One page (the default): the right
+                        screen's status pages (systems 1/2, 2/2) on one page,
+                        the systems with their % (the most damaged first).
+                        The armor levels are the four numbers beside the suit
+                        figure in the view instead. The screen starts on it,
+                        and changing weapon shows the weapon for 3 seconds
+                        before it goes back. (The WEAPON and STATUS buttons
+                        still choose; the low resolution cockpit keeps the
+                        pages.)
+    HUD text            Original or Smooth (the default): the cockpit's
+                        lists, menus and status page in the game's own
+                        letters, smoothed to the window's own resolution
+                        in the cockpit pack's picture and the 4:3 picture,
+                        so they stay sharp at any window size and move with
+                        the helmet. Other pictures (4:3 stretched wide)
+                        keep the game's pixel letters. The buttons, the red
+                        digits and the map's text keep the game's letters
+                        as they were.
     Show enemies without MFD
                         Off or On: in the goggles with the side screens
                         hidden (Tab), the enemies the middle screen's map

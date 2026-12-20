@@ -30,6 +30,9 @@ extern int port_far_smooth;
 extern int port_obj_dist, port_enemy_dist;
 extern int port_map_smooth;             /* "Map smoothing": 0 Off, 1 On (mapdisp.c) */
 extern int port_map_cone;               /* "Map view cone" (mapcone.c) */
+extern int port_smooth_text;            /* "HUD text" (mfdtext.c): the HUD's letters smoothed (GfxDrawText) */
+extern int port_text_raw;               /* ... off while the text is drawn for something that reads its pixels */
+extern int port_compact_status;         /* "System status screen" (options.c): the status pages on one page */
 extern int port_map_radar;              /* "Radar without MFD" (mapcone.c) */
 /* "Effects pack" (fxpack.c loads it, effects.c draws it): a mod's Effects folder, by the mod's
  * name ("" = off), whose pictures the sharp view draws for the game's effect animations;

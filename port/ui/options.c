@@ -67,7 +67,7 @@ void port_set_smooth_fps(int on)
 
 /* the options: Preset and the settings options.c keeps (screen.c keeps the rest) */
 enum { O_PRESET, O_FPS, O_CTRL, O_SENS, O_INV, O_TCAM, O_TLABEL, O_MAPCONE, O_SHOWFPS, O_MUSIC, O_PACK,
-       O_MODSET, O_FULLSCREEN, O_SOUNDFONT, O_ENEMIES, O_RADAR, O_AIM, O_AIMSIGN, O_MSEL, O_COUNT };
+       O_MODSET, O_FULLSCREEN, O_SOUNDFONT, O_ENEMIES, O_RADAR, O_AIM, O_AIMSIGN, O_MSEL, O_STATUS, O_HUDTEXT, O_COUNT };
 /* the pages: the five settings pages and Mods, the key bindings, the first start's question */
 enum { PG_GAMEPLAY, PG_DISPLAY, PG_DETAIL, PG_COCKPIT, PG_SOUND, PG_MODS, PG_KEYS, PG_WELCOME };
 static int page;                        /* the page shown */
@@ -94,6 +94,12 @@ int port_aim_box_now(void)
 /* "Auto-aim highlight" (Gameplay page, hudmain.c port_hud_aim_sign): while a shot would go to
  * the locked target, the crosshair's bright green middle turns red.  On in the Freefall preset. */
 int port_aim_sign;
+
+/* "System status screen" (Cockpit page, src/game/hud/mfdsyspg.c): the right screen's status pages on one
+ * page, in a smaller font, as the screen it starts on; a weapon change shows the weapon for 3 seconds.  On
+ * by default (owner). */
+int port_compact_status = 1;
+extern int port_smooth_text;            /* "HUD text" (mfdtext.c, GfxDrawText): the HUD's letters smoothed; on by default */
 #define NMUSIC 5
 #define MUSIC_OPL3 2                    /* index of "opl3" (owner's order) */
 static const char *music_modes[NMUSIC] = { "gm", "soundfont", "opl3", "opl2", "off" };
@@ -442,6 +448,12 @@ static void opt_value(int i, char *buf, size_t n)
     case O_MAPCONE:
         snprintf(buf, n, "%s", port_map_cone ? "On" : "Off");
         break;
+    case O_STATUS:
+        snprintf(buf, n, "%s", port_compact_status ? "One page" : "Original pages");
+        break;
+    case O_HUDTEXT:
+        snprintf(buf, n, "%s", port_smooth_text ? "Smooth" : "Original");
+        break;
     case O_ENEMIES:
         snprintf(buf, n, "%s", port_map_enemies ? "On" : "Off");
         break;
@@ -497,6 +509,8 @@ static const char *opt_help_v(int i, int v)
         case O_MUSIC: v = music_index(); break;
         case O_TCAM: v = port_auto_targcam != 0; break;
         case O_TLABEL: v = port_target_label != 0; break;
+        case O_STATUS: v = port_compact_status != 0; break;
+        case O_HUDTEXT: v = port_smooth_text != 0; break;
         }
     }
     switch (i) {
@@ -523,6 +537,9 @@ static const char *opt_help_v(int i, int v)
                                       "Mission Selector: the missions you reached";
     case O_TCAM: return v ? "Left screen shows the target you pick" : "Left screen keeps the squad list";
     case O_TLABEL: return v ? "Distance above the box, Locked under" : "The game's own target text";
+    case O_HUDTEXT: return v ? "The HUD's letters drawn smooth (Liberation Sans)" : "The game's own pixel letters";
+    case O_STATUS: return v ? "Systems and armor on one page; the weapon shows 3 s after a change" :
+                                "Status pages 1/2, 2/2 and armor levels";
     case O_MAPCONE:
         if (!opt_usable(O_MAPCONE))
             return "Needs the Advanced controls";
@@ -621,6 +638,12 @@ static void opt_change(int i, int dir)
         break;
     case O_MAPCONE:
         port_map_cone = !port_map_cone;
+        break;
+    case O_STATUS:
+        port_compact_status = !port_compact_status;
+        break;
+    case O_HUDTEXT:
+        port_smooth_text = !port_smooth_text;
         break;
     case O_ENEMIES:
         port_map_enemies = !port_map_enemies;
@@ -924,6 +947,8 @@ static const Page pages[PG_KEYS] = {
         { { G_BUTTONS, SRC_OPT, O_TLABEL, 0, "Target label", "Classic|Around the box" },
           { G_BUTTONS, SRC_OPT, O_TCAM, 0, "Auto target camera", ONOFF },
           { G_BUTTONS, SRC_OPT, O_MAPCONE, 0, "Head view cone", ONOFF },
+          { G_BUTTONS, SRC_OPT, O_STATUS, 0, "System status screen", "Original pages|One page" },
+          { G_BUTTONS, SRC_OPT, O_HUDTEXT, 0, "HUD text", "Original|Smooth" },
           { G_BUTTONS, SRC_OPT, O_ENEMIES, 0, "Show enemies without MFD", ONOFF }, { G_PANEL }, { G_PREVIEW }, { G_END } },
         { { G_BUTTONS, SRC_SCR, S_MAP, 0, "Map smoothing", ONOFF },
           { G_BUTTONS, SRC_OPT, O_RADAR, 0, "Radar without MFD (experimental)", ONOFF }, { G_END } } },
@@ -1049,6 +1074,8 @@ static int g_get(const Group *g)        /* the chosen button; -1 none */
         case O_MSEL: return port_ms_all != 0;
         case O_TCAM: return port_auto_targcam != 0;
         case O_TLABEL: return port_target_label != 0;
+        case O_STATUS: return port_compact_status != 0;
+        case O_HUDTEXT: return port_smooth_text != 0;
         case O_MAPCONE: return port_map_cone != 0;
         case O_ENEMIES: return port_map_enemies != 0;
         case O_RADAR: return port_map_radar != 0;

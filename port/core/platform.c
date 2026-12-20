@@ -8,6 +8,7 @@
 #include <string.h>
 #include "platform.h"
 #include "cockpitpack.h"
+#include "hdtext.h"
 #include "arms.h"
 #include "keys.h"
 #include "port.h"
@@ -2783,6 +2784,9 @@ static void hlp_copy(SDL_Texture *tex, const HlRect *rs, int n, int kx, int ky, 
     hlp_geometry(tex, rs, n, kx, ky, v0, fx, fy, dx, dy);
 }
 
+static int hd_dx[HELM_PARTS], hd_dy[HELM_PARTS];   /* each part's move in the last frame drawn (hlp_draw) */
+static int hd_moved;                    /* ... which this present drew with the parts moved */
+
 /* the frame (frame: tw x th, the picture's W x H pixels at rest) part by part over the target */
 static void hlp_draw(SDL_Texture *frame, int tw, int th, int rows)
 {
@@ -2799,6 +2803,9 @@ static void hlp_draw(SDL_Texture *frame, int tw, int th, int rows)
         dx[p] = dx[p] > hlp.bb ? hlp.bb : dx[p] < -hlp.bb ? -hlp.bb : dx[p];
         dy[p] = dy[p] > hlp.bb ? hlp.bb : dy[p] < -hlp.bb ? -hlp.bb : dy[p];
     }
+    memcpy(hd_dx, dx, sizeof hd_dx);    /* (the HD text moves with its part) */
+    memcpy(hd_dy, dy, sizeof hd_dy);
+    hd_moved = 1;
     hlp_copy(frame, hlp.r[0][0], hlp.n[0][0], fx, fy, 0, fx, fy, 0, 0);        /* the window's: still */
     /* first every part's hidden art (under its neighbours, in front and behind: a gap that opens
      * between two parts shows either one's art, never the 3D), then the parts themselves */
@@ -3809,6 +3816,134 @@ static void loading_screen(int ww, int wh)
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
 }
 
+/* "HUD text: Smooth" (hdtext.h): the cockpit's lines drawn over the picture at the window's own
+ * pixels.  A line's texture is made once for its size on the window (the letters as the game's
+ * pixels are shaped: kx x ky window pixels each) and tinted with its colour. */
+typedef struct {
+    uint32_t hash;                      /* of the line's mask */
+    int mw, mh, irel;
+    int ikx, iky, w, h, ox, oy;
+    unsigned gen;
+    SDL_Texture *t;
+} HdTex;
+static HdTex hd_tex[128];
+static unsigned hd_tex_next;
+
+static const HdTex *hd_texture(const port_hd_item *it, float kx, float ky)
+{
+    int ikx = (int)(kx * 64 + .5f), iky = (int)(ky * 64 + .5f), i, irel = (int)(it->rel * 100 + .5f);
+    HdTex *e;
+    uint8_t *bm;
+    int w, h, ox = 0, oy = 0;
+    uint32_t hash = 2166136261u;
+
+    for (i = 0; i < it->mw * it->mh; i++)
+        hash = (hash ^ (it->mask[i] ? 1u : 0u)) * 16777619u;
+    for (i = 0; it->text[i]; i++)       /* (a vector line: its text and size make it) */
+        hash = (hash ^ (uint8_t)it->text[i]) * 16777619u;
+    if (it->text[0])
+        irel = (int)(it->tsize * 100 + .5f);
+    for (i = 0; i < 128; i++) {
+        e = &hd_tex[i];
+        if (e->gen == renderer_gen && e->t && e->ikx == ikx && e->iky == iky && e->irel == irel && e->mw == it->mw &&
+            e->mh == it->mh && e->hash == hash)
+            return e;
+    }
+    bm = port_hd_bitmap(it, ikx / 64.f, iky / 64.f, &w, &h);
+    if (!bm)
+        return NULL;
+    e = &hd_tex[hd_tex_next++ % 128];
+    if (e->t && e->gen == renderer_gen)
+        SDL_DestroyTexture(e->t);
+    e->t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (e->t) {
+        uint32_t *px = malloc((size_t)w * h * 4);
+        int n;
+        if (px) {
+            for (n = 0; n < w * h; n++)
+                px[n] = 0x00FFFFFFu | (uint32_t)bm[n] << 24;
+            SDL_UpdateTexture(e->t, NULL, px, w * 4);
+            free(px);
+        }
+        SDL_SetTextureBlendMode(e->t, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(e->t, SDL_SCALEMODE_LINEAR);
+    }
+    port_hd_free(bm);
+    e->hash = hash;
+    e->mw = it->mw;
+    e->mh = it->mh;
+    e->irel = irel;
+    e->ikx = ikx;
+    e->iky = iky;
+    e->w = w;
+    e->h = h;
+    e->ox = ox;
+    e->oy = oy;
+    e->gen = renderer_gen;
+    return e->t ? e : NULL;
+}
+
+/* shown: where the screen (cols of the game's columns: w, or w + 2 E with a cockpit pack's) went in
+ * the window */
+static void hd_overlay(const SDL_FRect *shown, int h, int cols, int E, int pack)
+{
+    static port_hd_item items[128];
+    int n, i;
+    float kx = shown->w / cols, ky = shown->h / h;
+    int s = pack ? ckp.s : 1, W = pack ? ckp.pw * ckp.s : 0;
+    port_helmet_state hs;
+
+    n = port_hd_snapshot(items, 128);
+    port_helmet_get(&hs);
+    if (!n || hs.hit > 0 || kx <= 0 || ky <= 0)      /* (a hit's static: the screens are noise) */
+        return;
+    for (i = 0; i < n; i++) {
+        const port_hd_item *it = &items[i];
+        const HdTex *t;
+        int ddx = 0, ddy = 0;
+        float wx, wy, uv;
+        SDL_FRect d;
+        SDL_Rect clip;
+        uint32_t c = disp32[it->colour & 255];
+
+        if (pack && hd_moved && ckp.parts) {    /* the part of the helmet the line is on moves it */
+            int px = (int)((E + it->x) * s), py = (int)((it->y + it->size * 0.5f) * s);
+            if (px >= 0 && px < W && py >= 0 && py < h * s) {
+                int p = ckp.parts[(size_t)py * W + px];
+                if (p >= 1 && p <= HELM_PARTS) {
+                    ddx = hd_dx[p - 1];
+                    ddy = hd_dy[p - 1];
+                }
+            }
+        }
+        t = hd_texture(it, kx, ky);
+        if (!t)
+            continue;
+        uv = 1.0f / s;
+        wx = shown->x + (it->x + E + ddx * uv) * kx;
+        wy = shown->y + (it->y + ddy * uv) * ky;
+        clip.x = (int)floorf(shown->x + (it->cx + E + ddx * uv) * kx);
+        clip.y = (int)floorf(shown->y + (it->cy + ddy * uv) * ky);
+        clip.w = (int)ceilf(it->cw * kx) + 1;
+        clip.h = (int)ceilf(it->ch * ky) + 1;
+        d.x = floorf(wx + .5f);
+        d.y = floorf(wy + .5f);
+        d.w = (float)t->w;
+        d.h = (float)t->h;
+        SDL_SetRenderClipRect(renderer, &clip);
+        if (it->text[0]) {              /* small text over busy art: on a dark plate (it also hides the line's marker pixels) */
+            SDL_FRect pl = { d.x - 0.35f * kx, d.y + 0.02f * it->tsize * ky, d.w - 1.2f * kx + 0.7f * kx,
+                             0.9f * it->tsize * ky };
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 190);
+            SDL_RenderFillRect(renderer, &pl);
+        }
+        SDL_SetTextureColorMod(t->t, (Uint8)(c >> 16), (Uint8)(c >> 8), (Uint8)c);
+        SDL_RenderTexture(renderer, t->t, NULL, &d);
+    }
+    SDL_SetRenderClipRect(renderer, NULL);
+}
+
 static void present(void)
 {
     int w = port_video.w, h = port_video.h, pitch = port_video.pitch, ww, wh, x, y, menu_wide;
@@ -3935,6 +4070,7 @@ static void present(void)
             if (port_cursor_shown())
                 ck_cur_seen = port_now_us();
             pt_start(PT_COMPOSE);
+            hd_moved = 0;
             sharp = sharp3d_compose(w, h, pitch, port_video.vram + start, &ex);
             pt_stop(PT_COMPOSE);
             if (lay_mode == LAY_START) {        /* the layout's start: no drawing ("Laying out") */
@@ -3983,6 +4119,21 @@ static void present(void)
                         shown = r;
                 }
                 port_screen_draw(renderer, sharp ? sharp : texture, w, h, &r);
+            }
+            {   /* "HUD text: Smooth": the cockpit's lines at the window's resolution (hdtext.h), in the
+                 * modes where the screen's place in the window is known: the cockpit pack's and the
+                 * plain 4:3 picture */
+                static int hd_env = -1;
+                int pack_ok, plain_ok;
+                if (hd_env < 0) {
+                    const char *e = SDL_getenv("FREEFALL_HD_TEXT");
+                    hd_env = !(e && *e == '0');
+                }
+                pack_ok = ckp_on && sharp && ex && shown_ex == ex;
+                plain_ok = !ckp_on && !menu_wide && !shown_stretched && shown_ex == 0 && port_movies_open <= 0;
+                port_hd_text_ok = hd_env && (pack_ok || plain_ok) && !(shot_prefix && !shot_window) && w == 320 && h == 400;
+                if (port_hd_text_ok)
+                    hd_overlay(&shown, h, w + 2 * shown_ex, shown_ex, pack_ok);
             }
             port_help_present(renderer, ww, wh, &shown, w, shown_ex, shown_stretched);  /* help.c: H's screen */
             pt_stop(PT_DRAW);

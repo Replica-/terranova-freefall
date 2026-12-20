@@ -204,6 +204,8 @@ static void ini_write_dirs(const char *game, const char *cd)
     fprintf(f, "auto_target_camera=%s\n", port_auto_targcam ? "on" : "off");
     fprintf(f, "target_label=%s\n", port_target_label ? "box" : "original");
     fprintf(f, "map_view_cone=%s\n", port_map_cone ? "on" : "off");
+    fprintf(f, "status_screen=%s\n", port_compact_status ? "one_page" : "original");
+    fprintf(f, "hud_text=%s\n", port_smooth_text ? "smooth" : "original");
     fprintf(f, "enemies_without_mfd=%s\n", port_map_enemies ? "on" : "off");
     fprintf(f, "radar_without_mfd=%s\n", port_map_radar ? "on" : "off");
     if (port_aim_box)
@@ -467,6 +469,12 @@ int main(int argc, char **argv)
         v[0] = 0;
         ini_read("target_label", v, sizeof v);
         port_target_label = !strcmp(v, "box");
+        v[0] = 0;
+        ini_read("hud_text", v, sizeof v);
+        port_smooth_text = strcmp(v, "original") != 0;           /* on unless the ini says original */
+        v[0] = 0;
+        ini_read("status_screen", v, sizeof v);
+        port_compact_status = strcmp(v, "original") != 0;     /* on unless the ini says original */
         v[0] = 0;
         ini_read("map_view_cone", v, sizeof v);
         port_map_cone = !strcmp(v, "on");

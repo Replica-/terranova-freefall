@@ -168,6 +168,13 @@ void hudview_26BF3C(void)
     hudview_26C224(0, (game_359708 == 0x27 && hud_38B9AD == 3) ? 0x1A : 1);
     hudview_26C224(1, 9);
     hudview_26C224(2, 10);
+#ifndef TN_WATCOM_ABI
+    {
+        extern int port_compact_status;
+        if (port_compact_status)        /* "System status screen: One page": it is the first screen */
+            hudview_26C224(2, 11);
+    }
+#endif
 }
 
 /* Remove the current mode m of a view: step to the next mode first if m is current. */

@@ -83,6 +83,7 @@ char pbasim_file[] = "r:\\prj\\tn\\v109\\tn\\src\\tn\\pbasim.c";
 
 #ifndef TN_WATCOM_ABI
 void port_arms_fired(void);             /* port/mods/arms.c: the player fired (muzzle flash, recoil) */
+void port_status_weapon_flash(void);    /* src/game/hud/mfdsyspg.c: "System status screen: One page" */
 int port_arms_shot(long kind, fix *x, fix *y, fix *z);  /* port/video/sharp3d.c: the arm's muzzle, or 0 */
 
 /* port/mods/arms.c: where the player's selected weapon sits (its record's byte 1, as pbasim_28A6F0
@@ -589,6 +590,10 @@ void pbasim_28AB1C(uchar *p6, long idx)
     if (t == 0)
         return;
     v = UW(ordn_objtype[t], 0x24) + game_time;
+#ifndef TN_WATCOM_ABI
+    if (p6 == PBA_REC(game_player_slot) + 6 && game_time > 2000)
+        port_status_weapon_flash();     /* the right screen shows the weapon for a moment */
+#endif
     p6[0xC8] = i;
     if (v > *(ulong *)(w + 0x49))
         *(ulong *)(w + 0x49) = v;

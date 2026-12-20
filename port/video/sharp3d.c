@@ -1541,7 +1541,9 @@ void port_s3d_text(int font, char *s, long x, long y)
     gr_init_canvas(&tc, ntbuf, BMT_FLAT8, NTW, NTH);
     tc.gc.fcolor = cv->gc.fcolor;
     gr_push_canvas(&tc);
+    port_text_raw++;
     GfxDrawText(font, s, 0, 0);
+    port_text_raw--;
     gr_pop_canvas();
     for (j = 0; j < NTH; j++)
         for (i = 0; i < NTW; i++) {
@@ -1774,12 +1776,14 @@ int port_target_label;
  * centred in the piece's width when centre (lines of the font's height, as the game's text) */
 static void label_text(int font, char *s, int x, int y, int centre)
 {
+    port_text_raw++;
     grs_font *ft;
     char ln[0x80];
     short w, h, lw, lh;
     int n;
     if (!centre) {
         GfxDrawText(font, s, x, y);
+        port_text_raw--;
         return;
     }
     ft = ResGet((Id)font);
@@ -1797,6 +1801,7 @@ static void label_text(int font, char *s, int x, int y, int centre)
         if (*s)
             s++;
     }
+    port_text_raw--;
 }
 
 /* the target's label: drawn as the game draws it on a canvas of its own (lbuf, the text; lmask,

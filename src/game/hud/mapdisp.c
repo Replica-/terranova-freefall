@@ -75,6 +75,11 @@ void port_map_text(long font, char *s, long x, long y);
 void port_map_bitmap(grs_bitmap *bm, long x, long y);
 void port_map_disc(long x, long y, fix r);
 #define SHARP_OR(sharp, orig) do { if (port_map_kx > 1) sharp; else orig; } while (0)
+/* the map's own text is for the map's picture (read back, and drawn sharp beside it): the game's
+ * letters, never the HUD's smooth text, which the window draws over the screen (the map notes
+ * were there twice) */
+extern int port_text_raw;
+#define MAP_TEXT(...) do { port_text_raw++; __VA_ARGS__; port_text_raw--; } while (0)
 /* Freefall widescreen: the map drawn with e more columns on each side (port/video/sharp3d.c) keeps them
  * on the land too: its scrolling stops there, and a zoom level that would show past the land's
  * sides shows the land's whole width instead (the farthest zoom of the full map in 16:9) */
@@ -1080,7 +1085,7 @@ void mapdisp_278488(MapDisp *m)
         switch (a[0xA]) {
         case 0:
             SHARP_OR(port_map_text(mapd_ann_fonts[a[0xC]], (char *)a + 0x23, x0, y0),
-                     GfxDrawText(mapd_ann_fonts[a[0xC]], (char *)a + 0x23, x0, y0));
+                     MAP_TEXT(GfxDrawText(mapd_ann_fonts[a[0xC]], (char *)a + 0x23, x0, y0)));
             break;
         case 1:
             bm = RefGet(*(Ref *)(a + 0x1F));
@@ -1142,7 +1147,7 @@ void mapdisp_278688(MapDisp *m)
         ty = (MUL(y2 << SH, m->inv) >> 16) + mapd_lbl_dy[pos];
         tx = (MUL(x2, m->inv) >> 16) + mapd_lbl_dx[pos];
         tx -= (long)gr_font_string_width(font, s) >> mapd_lbl_wsh[pos];
-        GfxDrawText(0x1F7, s, tx, ty);
+        MAP_TEXT(GfxDrawText(0x1F7, s, tx, ty));
     }
     ResUnlock(0x1F7);
 }
