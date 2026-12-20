@@ -22,7 +22,7 @@ The game chooses its music as it always did. Each piece still runs as the origin
 - it follows the piece's volume, including the game's fades and the music volume setting;
 - it pauses and resumes with the game;
 - it stops when the piece ends. Most pieces play once and then the game moves on, so a file longer than the original piece is cut off, and a shorter one leaves silence until the piece ends. Make each file about as long as the original (the table below gives each length).
-- it loops only where the original piece loops (tracks 02 and 18).
+- it loops only where the original piece loops (tracks 02 and 18), and the Battle pieces start again when they end, as long as the game keeps them up.
 
 A piece with no file in the pack plays the original music, so a pack can replace just a few tracks.
 

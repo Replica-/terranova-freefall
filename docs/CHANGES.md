@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+- **The base's pictures fill a 16:9 window too** (Widescreen): the quarters, the briefing hall, the armoury, the ship's window, the dropship, the terminal and the rest of the shell's full-screen pictures go on to each side, 107 columns of new picture beside the game's 640 (the main menu already did). The sides are AI outpaintings of each picture made with ComfyUI (Juggernaut XL), finished in each picture's own colours with their edge matched to the game's, so they fade and dim with the screen; the game's pictures, buttons and text are untouched. The game says which picture it has drawn (a hash of its data, `src/2d/fl8rsd8.c`, `port/ui/shellwide.c`), so only those pictures get sides; not in missions, not over a movie. `tools/shell-wide.py` makes the art and the id table. Movies are still 4:3 with black bars (Movie size: Fill screen).
+- **A crash after blowing up fuel pods and plants near big structures** (Mission 14; P149 in BUGS.md): "Tree explosion"'s burns and stumps were taken for buildings by the depth sort of the terrain's objects, which read past its template table ("bad memory read in terrmesh_29F56C"). It is not a graphics card crash.
+- **Combat music loops** (P150 in BUGS.md): the Battle pieces play once and the game queues nothing after them, so in a fight longer than the piece (87 to 107 s) the music fell silent until the fight calmed down. They now go round again (`port/audio/xmidi.c`), the music pack's file with them. A pack file of an endless piece that begins its loop at the start (Terra Nova's Battle 2 piece) now goes back to the start when the music's loop does, not after the file's quiet tail.
+
 ## 1.0.2 GPU
 
 Built on 1.0.0; the features of the upstream 1.2 release are not in it.

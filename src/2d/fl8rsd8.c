@@ -14,9 +14,18 @@ long gri_rsd8_blit(uchar *src, uchar *dst, ulong row, int w);         /* 0x34E6E
 
 #define DRAW_UBITMAP 142                    /* canvas table: + 2*bm->type */
 
+#ifndef TN_WATCOM_ABI
+/* Freefall (port/ui/shellwide.c): which full-screen picture the shell has put up, to give it its
+ * wide sides with "Widescreen" on */
+void port_shell_backdrop(const grs_bitmap *bm, int x, int y);
+#endif
+
 long gri_flat8_rsd8_ubitmap(grs_bitmap *bm, short x, short y)
 {
     uchar *d = grd_bm.bits + (long)y * (ushort)grd_bm.row + x;
+#ifndef TN_WATCOM_ABI
+    port_shell_backdrop(bm, x, y);
+#endif
     return gri_rsd8_blit(bm->bits, d, (ushort)grd_bm.row, bm->w);
 }
 
@@ -72,6 +81,9 @@ int gri_flat8_rsd8_bitmap(grs_bitmap *bm, short x, short y)
     int op = OP_RUN;
     int code = CLIP_NONE;
     uchar *src = bm->bits, *d;
+#ifndef TN_WATCOM_ABI
+    port_shell_backdrop(bm, x, y);
+#endif
 
     if (x > grd_gc.clip.i.right || x_right <= grd_gc.clip.i.left
         || y > grd_gc.clip.i.bot || y_bot <= grd_gc.clip.i.top)

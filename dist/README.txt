@@ -261,7 +261,11 @@ An option that needs another one shows grey until that one is on.
                         width, the 3D and the maps wide at the right
                         proportions. The main menu fills a 16:9 window:
                         the stars and the planet go on beside the game's
-                        picture (art by Cyberion).
+                        picture (art by Cyberion). So do the base's other
+                        full-screen pictures (the quarters, the briefing
+                        hall, the armoury, the ship's window, the dropship
+                        and the rest): the room goes on to each side, made
+                        with AI from the game's picture.
     Scaling             Fit (classic) or Sharp (even pixels at the same
                         size).
     Anti-aliasing       Off or FXAA: the stairs along edges in the sharp 3D

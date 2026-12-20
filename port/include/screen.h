@@ -25,6 +25,10 @@ void port_screen_draw(SDL_Renderer *r, SDL_Texture *t, int w, int h, const SDL_F
 #define PORT_MENU_WIDE_E 107
 int port_menu_wide_up(const uint8_t *scr, int pitch);  /* the 640 x 480 screen shows the main menu */
 void port_menu_wide_fill(void *out, int opitch, const uint8_t *scr, int pitch, const uint32_t *pal);
+/* ... and the shell's other full-screen pictures (shellwide.c): the atlas block of the one on the
+ * screen, -1: none; the same texture as the main menu's */
+int port_shell_wide_up(void);
+void port_shell_wide_fill(void *out, int opitch, const uint8_t *scr, int pitch, const uint32_t *pal, int block);
 int port_screen_fxaa_wanted(void);     /* "Anti-aliasing: FXAA" on (and the GPU renderer works) */
 SDL_Texture *port_screen_fxaa(SDL_Renderer *r, SDL_Texture *src, int w, int h);   /* its pass */
 /* the settings screen.c keeps, as the options screen's lines (options.c puts them on its pages) */

@@ -3876,6 +3876,13 @@ static void present(void)
         /* "Widescreen": the main menu at 16:9, the owner's sides beside the game's picture */
         menu_wide = port_widescreen && w == 640 && h == 480 && port_movies_open <= 0 &&
                     port_menu_wide_up(port_video.vram + start, pitch);
+        {   /* ... or another of the shell's pictures (not in a mission) */
+            extern unsigned char game_in_mission;
+            int sb = !menu_wide && port_widescreen && w == 640 && h == 480 && port_movies_open <= 0 &&
+                     !game_in_mission ? port_shell_wide_up() : -1;
+            if (sb >= 0)
+                menu_wide = 2 + sb;     /* (> 1: the shell picture sb's) */
+        }
         if (menu_wide) {
             if (!menu_tex) {
                 menu_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING,
@@ -3884,7 +3891,10 @@ static void present(void)
                     SDL_SetTextureScaleMode(menu_tex, SDL_SCALEMODE_NEAREST);
             }
             if (menu_tex && SDL_LockTexture(menu_tex, NULL, &pixels, &tpitch)) {
-                port_menu_wide_fill(pixels, tpitch, port_video.vram + start, pitch, disp32);
+                if (menu_wide > 1)
+                    port_shell_wide_fill(pixels, tpitch, port_video.vram + start, pitch, disp32, menu_wide - 2);
+                else
+                    port_menu_wide_fill(pixels, tpitch, port_video.vram + start, pitch, disp32);
                 SDL_UnlockTexture(menu_tex);
             } else
                 menu_wide = 0;

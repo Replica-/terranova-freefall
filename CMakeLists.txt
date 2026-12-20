@@ -136,9 +136,11 @@ add_custom_command(
           port_logo_line=${CMAKE_SOURCE_DIR}/port/res/logo-line.png
           port_logo_nostar=${CMAKE_SOURCE_DIR}/port/res/logo-nostar.png
           port_menu_wide=${CMAKE_SOURCE_DIR}/port/res/menu-wide.png
+          port_shell_wide=${CMAKE_SOURCE_DIR}/port/res/shell-wide.png
   DEPENDS ${CMAKE_SOURCE_DIR}/tools/embed.py ${CMAKE_SOURCE_DIR}/port/res/logo-line.png
           ${CMAKE_SOURCE_DIR}/port/res/logo-nostar.png ${CMAKE_SOURCE_DIR}/port/res/menu-wide.png
-  COMMENT "Embedding the Freefall logo and the wide main menu")
+          ${CMAKE_SOURCE_DIR}/port/res/shell-wide.png
+  COMMENT "Embedding the Freefall logo and the wide menus")
 
 # ---- the options screen's preview pictures (owner's stills of the game, dist/Previews), built
 # into tnfree (port/ui/options.c; a Previews folder next to tnfree.exe goes over them)

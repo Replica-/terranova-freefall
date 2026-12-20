@@ -46,7 +46,12 @@ typedef struct {
     MpTrack *pack;                      /* music pack file playing instead of the MIDI */
     int entry, num;                     /* music table entry and sequence (0: not named) */
     unsigned long elapsed;              /* 1/120 s ticks since it started (for a pack switch) */
+    long loop_ms;                       /* where its endless FOR loop begins (ms in), -1: none yet */
 } Seq;
+
+/* the Battle pieces (the fourth of each set's eight): they play once and the game queues nothing
+ * after them, so in a long fight the music fell silent (P150): they go round again instead */
+#define IS_BATTLE(s) ((s)->entry >= 7 && (s)->entry <= 46 && ((s)->entry - 7) % 8 == 3)
 
 static Seq seqs[MAX_SEQS];
 int xmi_output;
@@ -215,6 +220,8 @@ static void controller(Seq *s, int ch, int cc, int v)
             ((trigger_cb)s->prefix)(s, ch, v);
         return;
     case 116:
+        if (v == 0)
+            s->loop_ms = (long)(s->elapsed * 1000 / XMI_RATE);
         if (s->nloops < 4) {
             s->loops[s->nloops].pos = s->ptr;
             s->loops[s->nloops].count = v;
@@ -226,8 +233,13 @@ static void controller(Seq *s, int ch, int cc, int v)
             int k = s->nloops - 1;
             if (v < 64)
                 s->nloops--;                            /* BREAK */
-            else if (s->loops[k].count == 0)
+            else if (s->loops[k].count == 0) {
                 s->ptr = s->loops[k].pos;               /* forever */
+                /* the pack file goes back to the loop's start with the MIDI (it looped at the end
+                 * of the file: the intro again, and the file's tail after the music's end) */
+                if (s->pack && s->loop_ms >= 0 && s->loop_ms < 500)    /* (a later start would mean decoding up to it in the sound service) */
+                    mp_seek_ms(s->pack, 0);
+            }
             else if (--s->loops[k].count == 0)
                 s->nloops--;
             else
@@ -319,7 +331,14 @@ static void run_events(Seq *s)
                 if (type == 0x2F) {
                     if (s->loop_count == 0 || --s->loop_count > 0)
                         restart(s);
-                    else
+                    else if (IS_BATTLE(s)) {
+                        flush_notes(s);
+                        restart(s);
+                        s->beat_frac = s->beat = s->measure = 0;
+                        s->elapsed = 0;
+                        if (s->pack)
+                            mp_rewind(s->pack);
+                    } else
                         end_seq(s, 1);
                     return;
                 }
@@ -579,6 +598,7 @@ long AIL_init_sequence(void *S, void *start, long num)
         s->entry = s->num = 0;
         if (start && find_sequence(start, (int)num, &evnt, &rbrn)) {
             s->evnt = evnt;
+            s->loop_ms = -1;
             s->rbrn = rbrn;
             s->nbranch = rbrn ? rbrn[0] | rbrn[1] << 8 : 0;
             s->prefix = s->trigger = s->beat_fn = s->eos = NULL;
